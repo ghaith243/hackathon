@@ -411,9 +411,13 @@ def create_app(
     ctx.approach = ApproachTracker(rides, bus.publish, settings.approach)
     ctx.guard = EmergencyGuard(settings.help_keywords, shock_threshold_g=shock_threshold_g)
     # Partage : le filtre de sortie des salles s'applique à TOUT envoi, y compris les alertes du superviseur.
-    ctx.sharing = SharingPolicy(ShareState(mode=ShareMode(settings.default_share_mode)))
+    ctx.sharing = SharingPolicy(ShareState(mode=ShareMode(settings.default_share_mode)), store=store)
+    ctx.sharing.restore()  # le choix du passager (ex. « never ») survit à un redémarrage
     rooms.set_outbound_filter(ctx.sharing.allows)
-    ctx.operator = OperatorChannel()
+    ctx.operator = OperatorChannel(store=store)
+    ctx.operator.purge_old(settings.incident_retention_days)
+    for incident in ctx.operator.restore():  # incident ouvert avant l'arrêt : reste ouvert, visible de l'opérateur
+        ctx.sharing.open_incident(incident.ride_id)  # et le proche, s'il y a droit, continue de recevoir
     ctx.live_geo = LiveGeo(rides, bus.publish, filter_config=settings.gps_filter, monitor_config=settings.monitor)
     ctx.platform = SimulatorPlatform(rides, planner=RoutePlanner(get_provider()))
     demo = demo if demo is not None else DemoOptions.from_env()

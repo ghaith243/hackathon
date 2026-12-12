@@ -43,6 +43,7 @@ _SECTIONS = {
     "approach": {"early_trigger_m", "trigger_m", "rearm_margin_m"},
     "gps_filter": {"max_accuracy_m", "max_speed_mps", "confirm_positions"},
     "sharing": {"default_mode"},
+    "operator": {"incident_retention_days"},
 }
 _TOP_LEVEL = {"confirmed", "notes", "shock_threshold_g", "help_keywords", *_SECTIONS}
 
@@ -59,6 +60,7 @@ class SafetySettings:
     gps_filter: GpsFilterConfig = field(default_factory=GpsFilterConfig)
     shock_threshold_g: float = 3.0
     default_share_mode: str = "alert_only"
+    incident_retention_days: int = 30  # durée de conservation des incidents CLOS (jamais un incident ouvert)
     help_keywords: tuple[str, ...] = ()
     confirmed: bool = False
 
@@ -99,6 +101,10 @@ def parse_settings(raw: Any) -> SafetySettings:
     if mode not in SHARE_MODES:
         raise SafetyConfigError(f"sharing.default_mode doit être l'un de {SHARE_MODES}, pas {mode!r}")
 
+    retention = _section(raw, "operator").get("incident_retention_days", 30)
+    if isinstance(retention, bool) or not isinstance(retention, int) or retention < 1:
+        raise SafetyConfigError("operator.incident_retention_days doit être un entier >= 1")
+
     keywords = raw.get("help_keywords", [])
     if not isinstance(keywords, list) or not all(isinstance(k, str) and k.strip() for k in keywords):
         raise SafetyConfigError("help_keywords doit être une liste de chaînes non vides")
@@ -112,6 +118,7 @@ def parse_settings(raw: Any) -> SafetySettings:
         gps_filter=gps_filter,
         shock_threshold_g=float(shock),
         default_share_mode=mode,
+        incident_retention_days=retention,
         help_keywords=tuple(keywords),
         confirmed=confirmed,
     )

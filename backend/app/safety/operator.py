@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from ..core.store import IncidentRecord, NullStore, Store
 from ..protocol import Place
 
 logger = logging.getLogger("rafik.operator")
@@ -58,9 +59,92 @@ class Incident:
 class OperatorChannel:
     """File d'incidents en mémoire. Un seul incident OUVERT par course : une escalade plus grave met le même à jour."""
 
-    def __init__(self, max_incidents: int = MAX_INCIDENTS) -> None:
+    def __init__(self, max_incidents: int = MAX_INCIDENTS, store: Store | None = None) -> None:
         self._incidents: list[Incident] = []
         self._max = max_incidents
+        self._store: Store = store if store is not None else NullStore()
+
+    # ------------------------------------------------------------------ persistance
+
+    @staticmethod
+    def _record(incident: Incident) -> IncidentRecord:
+        return IncidentRecord(
+            ride_id=incident.ride_id,
+            level=incident.level,
+            reason=incident.reason,
+            silent=incident.silent,
+            mode=incident.mode,
+            position=None if incident.position is None else incident.position.model_dump(exclude_none=True),
+            status=incident.status,
+            opened_at=incident.opened_at,
+            updated_at=incident.updated_at,
+            closed_by=incident.closed_by,
+            closed_at=incident.closed_at,
+            notes=list(incident.notes),
+        )
+
+    def _persist(self, incident: Incident) -> None:
+        """Écrit l'incident. Ne lève jamais : la base ne doit jamais empêcher d'alerter l'opérateur."""
+        try:
+            self._store.save_incident(self._record(incident))
+        except Exception:  # noqa: BLE001
+            logger.exception("persistance de l'incident en échec (ride=%s)", incident.ride_id)
+
+    def restore(self, at: datetime | None = None) -> list[Incident]:
+        """Recharge les incidents du `Store` au démarrage et retourne ceux qui sont OUVERTS.
+
+        Règle de sûreté : un incident ouvert avant l'arrêt reste OUVERT. Il est visible tout de suite dans la file de
+        l'opérateur, avec une note datée « repris après redémarrage » ; les minuteries N1 à N3 d'avant l'arrêt ne sont
+        PAS rejouées (elles n'ont plus de sens), on ne les remplace pas par un silence : l'humain est prévenu.
+        La base injoignable ne bloque pas le démarrage (journalisé, file vide)."""
+        try:
+            records = self._store.load_incidents()
+        except Exception as exc:  # noqa: BLE001
+            logger.error("restauration des incidents impossible (%s) : file vide", type(exc).__name__)
+            return []
+        known = {(i.ride_id, i.opened_at) for i in self._incidents}
+        now = at or datetime.now(timezone.utc)
+        reopened: list[Incident] = []
+        for rec in records:
+            if (rec.ride_id, rec.opened_at) in known:
+                continue
+            try:
+                incident = Incident(
+                    ride_id=rec.ride_id,
+                    level=rec.level,
+                    reason=rec.reason,
+                    silent=rec.silent,
+                    mode=rec.mode,
+                    position=None if rec.position is None else Place.model_validate(rec.position),
+                    opened_at=rec.opened_at,
+                    updated_at=rec.updated_at,
+                    status=rec.status,
+                    closed_by=rec.closed_by,
+                    closed_at=rec.closed_at,
+                    notes=list(rec.notes),
+                )
+            except Exception:  # noqa: BLE001 — une ligne illisible n'empêche pas de restaurer les autres
+                logger.exception("incident illisible ignoré (ride=%s)", rec.ride_id)
+                continue
+            if incident.status == "open":
+                incident.notes.append(f"Repris après redémarrage du backend ({now.isoformat(timespec='seconds')}).")
+                self._persist(incident)
+                reopened.append(incident)
+                logger.warning("incident OUVERT repris après redémarrage ride=%s niveau=%s", rec.ride_id, rec.level)
+            self._incidents.append(incident)
+        self._trim()
+        return reopened
+
+    def purge_old(self, retention_days: int, at: datetime | None = None) -> None:
+        """Supprime les incidents CLOS depuis plus de `retention_days` jours (mémoire et base). Jamais un ouvert."""
+        limit = (at or datetime.now(timezone.utc)) - timedelta(days=retention_days)
+        self._incidents = [
+            i for i in self._incidents if not (i.status == "closed" and i.closed_at is not None and i.closed_at < limit)
+        ]
+        try:
+            self._store.purge_closed_incidents(limit)
+        except Exception:  # noqa: BLE001
+            logger.exception("purge des incidents clos en échec")
 
     def notify(
         self, ride_id: str, *, level: str, reason: str, silent: bool, mode: str, position: Place | None, at: datetime | None = None
@@ -72,9 +156,11 @@ class OperatorChannel:
             current.silent = current.silent or silent
             if position is not None:
                 current.position = position
+            self._persist(current)
             return current
         incident = Incident(ride_id, level, reason, silent, mode, position, opened_at=now, updated_at=now)
         self._incidents.append(incident)
+        self._persist(incident)  # écrit AVANT tout le reste : c'est la trace qui doit survivre à une panne
         logger.warning("incident ouvert pour l'opérateur ride=%s niveau=%s", ride_id, level)
         self._trim()
         return incident
@@ -93,6 +179,7 @@ class OperatorChannel:
         incident.status, incident.closed_by, incident.closed_at = "closed", by, datetime.now(timezone.utc)
         if note:
             incident.notes.append(note[:300])
+        self._persist(incident)
         logger.info("incident clos ride=%s par %s", ride_id, by)
         return incident
 

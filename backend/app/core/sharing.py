@@ -26,6 +26,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from .store import NullStore, ShareChangeRecord, ShareRecord, Store
 from ..protocol import ErrorMessage, Joined, Position, Role, VehiclePosition
 
 logger = logging.getLogger("rafik.sharing")
@@ -62,11 +63,38 @@ class _RideSharing:
 
 
 class SharingPolicy:
-    def __init__(self, default: ShareSettings | None = None, *, on_change: ChangeListener | None = None) -> None:
+    def __init__(
+        self,
+        default: ShareSettings | None = None,
+        *,
+        on_change: ChangeListener | None = None,
+        store: Store | None = None,
+    ) -> None:
         self.default = default or ShareSettings()
         self._on_change = on_change
+        self._store: Store = store if store is not None else NullStore()
         self._rides: dict[str, _RideSharing] = {}
         self._history: list[ShareChange] = []
+
+    def restore(self) -> int:
+        """Recharge les réglages explicites des passagers au démarrage (le choix « never » doit survivre à un
+        redémarrage : la vie privée ne revient pas au défaut par accident). Retourne le nombre de réglages repris.
+        Les incidents ouverts ne sont pas ici : `create_app` les rouvre à partir du canal opérateur."""
+        try:
+            records = self._store.load_shares()
+        except Exception as exc:  # noqa: BLE001
+            logger.error("restauration des réglages de partage impossible (%s) : réglage par défaut", type(exc).__name__)
+            return 0
+        count = 0
+        for rec in records:
+            try:
+                settings = ShareSettings(mode=ShareMode(rec.mode), share_position=rec.share_position)
+            except ValueError:
+                logger.error("réglage de partage illisible ignoré (ride=%s)", rec.ride_id)
+                continue
+            self._rides.setdefault(rec.ride_id, _RideSharing()).settings = settings
+            count += 1
+        return count
 
     # ------------------------------------------------------------------ réglage
 
@@ -83,6 +111,13 @@ class SharingPolicy:
         change = ShareChange(ride_id, before, settings, by, datetime.now(timezone.utc))
         self._history.append(change)
         logger.info("partage ride=%s %s -> %s (par %s)", ride_id, before.mode.value, settings.mode.value, by)
+        try:
+            self._store.save_share(
+                ShareRecord(ride_id, settings.mode.value, settings.share_position, change.at),
+                ShareChangeRecord(ride_id, before.mode.value, settings.mode.value, by, change.at),
+            )
+        except Exception:  # noqa: BLE001 — le réglage est appliqué même si la base est coupée
+            logger.exception("persistance du réglage de partage en échec (ride=%s)", ride_id)
         if self._on_change is not None:
             try:
                 self._on_change(change)
@@ -110,7 +145,14 @@ class SharingPolicy:
 
     def forget(self, ride_id: str) -> None:
         """Remise à zéro de la course (démo) : retour au réglage par défaut, sans incident."""
-        self._rides.pop(ride_id, None)
+        had = self._rides.pop(ride_id, None)
+        if had is not None and had.settings is not None:  # le retour au défaut doit survivre au redémarrage
+            try:
+                self._store.save_share(
+                    ShareRecord(ride_id, self.default.mode.value, self.default.share_position, datetime.now(timezone.utc))
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception("persistance de la remise à zéro du partage en échec (ride=%s)", ride_id)
 
     # ------------------------------------------------------------------ filtre
 

@@ -16,6 +16,7 @@
   "approach": { "early_trigger_m": 200, "trigger_m": 50, "rearm_margin_m": 30 },
   "gps_filter": { "max_accuracy_m": 50, "max_speed_mps": 70, "confirm_positions": 3 },
   "sharing": { "default_mode": "alert_only" },
+  "operator": { "incident_retention_days": 30 },
   "help_keywords": [
     "aidez moi", "aide moi", "au secours", "a l aide", "urgence", "secours", "help",
     "3awnouni", "3awenouni", "3awni", "3awenni", "ya 3bed rabbi", "ya 3bad rabbi", "najda", "ennajda",

@@ -414,3 +414,9 @@ Réglages serveur (`backend/config/safety.json`, valeurs PROVISOIRES tant que `c
 `RAFIK_SAFETY_CONFIG` change le fichier ; `RAFIK_SHARE_DEFAULT` (`always`\|`alert_only`\|`never`) change le partage par défaut.
 **Par défaut `alert_only` : en démo, le proche ne voit donc la course qu'à partir d'une alerte** ; mettre `always` pour qu'il la suive.
 Quel que soit le mode, `joined` et `error` arrivent toujours au proche (ils ne portent aucune donnée de la course).
+
+Persistance (PostgreSQL, `RAFIK_DATABASE_URL`) : courses, incidents opérateur et réglages de partage survivent à un
+redémarrage. **Un incident ouvert reste ouvert** : il réapparaît dans `GET /operator/incidents` avec une note « Repris
+après redémarrage du backend » (les minuteries N1 à N3 d'avant l'arrêt ne sont pas rejouées). Les incidents clos sont
+conservés `operator.incident_retention_days` jours (30 par défaut, `safety.json`), jamais un incident ouvert. Les
+positions GPS successives ne sont JAMAIS stockées. Base absente ou coupée : le service continue en mémoire.
