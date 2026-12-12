@@ -1,23 +1,25 @@
 /**
- * Indicateur discret de connexion (en-tête des écrans), annoncé au lecteur d'écran quand il change.
+ * Indicateur discret de connexion (en-tête des écrans), annoncé quand il change.
  *
- * On annonce avec AccessibilityInfo.announceForAccessibility plutôt qu'avec une « live region » : la live region
- * n'existe que sur Android, l'annonce marche sur Android et iOS. On n'utilise pas les deux, sinon double lecture.
+ * L'annonce passe par src/a11y/announce.ts : lecteur d'écran s'il est actif, sinon synthèse vocale.
+ * Pas de « live region » en plus (Android seulement) : on aurait une double lecture.
  */
 
 import { useEffect, useRef } from 'react';
-import { AccessibilityInfo, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
+import { announce } from '@/a11y/announce';
 import { CONNECTION_LABELS } from '@/labels';
 import { useRideStore } from '@/store/rideStore';
+import { colors } from '@/theme';
 import type { ConnectionStatus } from '@/ws/client';
 
 const DOT_COLORS: Record<ConnectionStatus, string> = {
-  idle: '#8A8A8A',
-  connecting: '#B26B00',
-  connected: '#1E7B34',
-  reconnecting: '#B26B00',
-  failed: '#B3261E',
+  idle: colors.textSecondary,
+  connecting: colors.warning,
+  connected: colors.success,
+  reconnecting: colors.warning,
+  failed: colors.danger,
 };
 
 export function ConnectionIndicator() {
@@ -28,13 +30,13 @@ export function ConnectionIndicator() {
   useEffect(() => {
     // Pas d'annonce au premier affichage ni pour « idle » : seulement les vrais changements.
     if (previous.current !== null && previous.current !== connection && connection !== 'idle') {
-      AccessibilityInfo.announceForAccessibility(CONNECTION_LABELS[connection].spoken);
+      announce(CONNECTION_LABELS[connection].spoken);
     }
     previous.current = connection;
   }, [connection]);
 
   useEffect(() => {
-    if (configProblem) AccessibilityInfo.announceForAccessibility(configProblem);
+    if (configProblem) announce(configProblem);
   }, [configProblem]);
 
   const label = configProblem ? 'Serveur non configuré' : CONNECTION_LABELS[connection].short;
@@ -55,5 +57,5 @@ export function ConnectionIndicator() {
 const styles = StyleSheet.create({
   container: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 8, minHeight: 44 },
   dot: { width: 12, height: 12, borderRadius: 6 },
-  text: { fontSize: 15, fontWeight: '600', color: '#1A1A1A' },
+  text: { fontSize: 16, fontWeight: '600', color: colors.text },
 });

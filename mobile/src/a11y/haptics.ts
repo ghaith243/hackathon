@@ -1,0 +1,36 @@
+/**
+ * Vocabulaire de vibrations : un sens = un motif, toujours le même, dans toute l'app.
+ *   tap          : « j'ai reçu ton appui »            (un impact léger)
+ *   confirmation : « c'est fait »                     (notification de succès)
+ *   attention    : « écoute, une question arrive »    (notification d'avertissement)
+ *   alerte       : « urgence »                        (trois notifications d'erreur, à 400 ms d'écart)
+ *
+ * Une vibration qui échoue (téléphone sans vibreur, web) ne doit jamais bloquer l'app : erreurs ignorées.
+ */
+
+import * as Haptics from 'expo-haptics';
+
+const ALERT_REPEAT = 3;
+const ALERT_GAP_MS = 400;
+
+function safe(promise: Promise<void>): void {
+  promise.catch(() => {});
+}
+
+export function tap(): void {
+  safe(Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light));
+}
+
+export function confirmation(): void {
+  safe(Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success));
+}
+
+export function attention(): void {
+  safe(Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning));
+}
+
+export function alerte(): void {
+  for (let i = 0; i < ALERT_REPEAT; i += 1) {
+    setTimeout(() => safe(Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)), i * ALERT_GAP_MS);
+  }
+}
