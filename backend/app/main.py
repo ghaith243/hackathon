@@ -15,18 +15,28 @@ from dataclasses import dataclass
 
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from .core.events import DriverDeclaredEvent, Event, EventBus, ShockSuspectedEvent
+from .core.events import (
+    DistressReceivedEvent,
+    DriverDeclaredEvent,
+    Event,
+    EventBus,
+    PassengerAnsweredEvent,
+    ShockSuspectedEvent,
+)
 from .core.ride import RideRegistry, UnknownRide
 from .core.rooms import Connection, RoomManager
+from .geo.approach import ApproachTracker
 from .geo.demo import DemoController, DemoOptions, DemoScenario
+from .safety.supervisor import SafetySupervisor
 from .protocol import (
     MAX_MESSAGE_BYTES,
     PROTOCOL_VERSION,
     ROLE_PERMISSIONS,
     AnyClientMessage,
     DemoTrigger,
+    Distress,
     DriverDeclaration,
     ErrorCode,
     ErrorMessage,
@@ -34,8 +44,11 @@ from .protocol import (
     ImpactHint,
     Join,
     Joined,
+    PassengerAnswer,
+    Position,
     Role,
     RideState,
+    UserRequest,
     dump,
     parse_client_message,
 )
@@ -104,6 +117,8 @@ class AppContext:
     rides: RideRegistry
     shock_threshold_g: float = DEFAULT_SHOCK_THRESHOLD_G
     demos: DemoController | None = None  # None : démo désactivée
+    safety: SafetySupervisor | None = None  # None : superviseur de sûreté non démarré (tests)
+    approach: ApproachTracker | None = None  # positions du chauffeur -> driver_approaching
 
 
 def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: float) -> list[Event]:
@@ -116,6 +131,8 @@ def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: f
         return [DriverDeclaredEvent(ride_id=ride_id, kind=msg.kind, details=msg.details)]
     if isinstance(msg, ImpactHint) and msg.magnitude_g >= shock_threshold_g:
         return [ShockSuspectedEvent(ride_id=ride_id, at=msg.ts, magnitude_g=msg.magnitude_g)]
+    if isinstance(msg, PassengerAnswer) and msg.sender_role == Role.PASSENGER:
+        return [PassengerAnsweredEvent(ride_id=ride_id, question_id=msg.question_id, choice_id=msg.choice_id, text=msg.text)]
     return []
 
 
@@ -127,15 +144,73 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
     L'orchestrateur et les agents viendront s'y brancher ; `rooms.send_to_role` servira par exemple à écrire au proche seul.
     """
     msg.sender_role = conn.role  # on ne fait jamais confiance au client pour dire qui il est
+    _close_answered_question(ctx, conn, msg)
     if isinstance(msg, DemoTrigger):
         await _handle_demo_trigger(ctx, conn, msg)
         return
+    if isinstance(msg, Distress):
+        await _handle_distress(ctx, conn, msg)
+        return  # JAMAIS relayée : le chauffeur ne doit pas apprendre qu'une alerte silencieuse a été lancée
+    if isinstance(msg, Position) and conn.role == Role.DRIVER and ctx.approach is not None:
+        try:
+            await ctx.approach.ingest(conn.ride_id, msg.lat, msg.lon, msg.ts)
+        except Exception:  # noqa: BLE001 — le relais de la position ne dépend pas du service d'approche
+            logger.exception("service d'approche en échec (ride=%s)", conn.ride_id)
     for event in events_for_message(conn.ride_id, msg, ctx.shock_threshold_g):
         try:
             await ctx.bus.publish(event)
         except Exception:  # noqa: BLE001 — le relais à la salle ne dépend pas du bus
             logger.exception("publication de %s en échec (ride=%s)", event.type, conn.ride_id)
     await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
+
+
+def _close_answered_question(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+    """Le passager répond à une question du gardien : elle ne sera plus rejouée à une reconnexion.
+
+    Seul le PASSAGER ferme la question : `user_request` est permis à tous les rôles, et un chauffeur ne doit
+    pas pouvoir faire disparaître la question posée au passager. Fermer la question n'arrête aucune escalade.
+    """
+    if conn.role != Role.PASSENGER:
+        return
+    if isinstance(msg, PassengerAnswer):
+        ctx.rooms.answer_question(conn.ride_id, msg.question_id)
+    elif isinstance(msg, UserRequest) and msg.reply_to is not None:
+        ctx.rooms.answer_question(conn.ride_id, msg.reply_to)
+
+
+def _welcome(ctx: AppContext, conn: Connection) -> list[BaseModel]:
+    """Accueil d'une connexion : `joined`, puis de quoi reprendre une course commencée (A-10).
+
+    Ordre : joined, ride_state, vehicle_position, alertes (proche), question du gardien (passager).
+    Synchrone : l'instantané est cohérent. Course inconnue ou jamais changée : `joined` seul.
+    """
+    try:
+        state = ctx.rides.get(conn.ride_id).state
+    except UnknownRide:
+        state = RideState.REQUESTED
+    messages: list[BaseModel] = [Joined(course_id=conn.ride_id, role=conn.role, state=state)]
+    last_change = ctx.rides.last_change(conn.ride_id)
+    if last_change is not None:
+        messages.append(last_change)  # sérialisé aussitôt : aucune copie utile
+    messages.extend(ctx.rooms.resume_messages(conn.ride_id, conn.role))
+    return messages
+
+
+async def _handle_distress(ctx: AppContext, conn: Connection, msg: Distress) -> None:
+    """Bouton d'urgence : publie `distress_received` sur le bus, sans aucun écho ni relais.
+
+    Sans position dans le message, on prend la dernière position connue du véhicule. Rien n'est renvoyé au
+    passager (alerte silencieuse) : le contrat v1 n'a pas d'accusé. Le contenu n'est jamais journalisé.
+    """
+    lat, lon = msg.lat, msg.lon
+    if lat is None or lon is None:
+        last = ctx.rooms.last_position(conn.ride_id)
+        lat, lon = (last.lat, last.lon) if last is not None else (None, None)
+    logger.warning("distress reçue ride=%s", conn.ride_id)
+    try:
+        await ctx.bus.publish(DistressReceivedEvent(ride_id=conn.ride_id, lat=lat, lon=lon))
+    except Exception:  # noqa: BLE001 — l'échec ne doit pas couper la connexion, mais il doit se voir
+        logger.exception("publication de distress_received en échec (ride=%s)", conn.ride_id)
 
 
 async def _handle_demo_trigger(ctx: AppContext, conn: Connection, msg: DemoTrigger) -> None:
@@ -194,15 +269,11 @@ async def serve_connection(ws: WebSocket, ctx: AppContext) -> None:
 
     # Une salle par course (`course_id` dans le contrat v1, `ride_id` dans le vocabulaire des salles).
     conn = Connection(ws=ws, ride_id=first.course_id, role=first.role)
-    rooms.join(conn)
     try:
         logger.info("join ride=%s role=%s", conn.ride_id, conn.role)
-        # État réel de la course si elle existe (créée par la démo ou le registre), sinon l'état de départ.
-        try:
-            state = ctx.rides.get(conn.ride_id).state
-        except UnknownRide:
-            state = RideState.REQUESTED
-        await rooms.send_to(conn, Joined(course_id=conn.ride_id, role=conn.role, state=state))
+        # Inscription + accueil (joined, puis reprise de la course) sous le verrou d'envoi de la connexion.
+        if not await rooms.join_with_welcome(conn, lambda: _welcome(ctx, conn)):
+            return
 
         # --- 2. Boucle de réception : une erreur renvoie `error` mais ne coupe pas la connexion ---
         while True:
@@ -230,10 +301,12 @@ def create_app(
     bus: EventBus | None = None,
     demo: DemoOptions | None = None,
     shock_threshold_g: float = DEFAULT_SHOCK_THRESHOLD_G,
+    safety: bool = True,
 ) -> FastAPI:
     """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn.
 
     `demo` : options des déclencheurs de démo (par défaut lues dans l'environnement : RAFIK_DEMO, RAFIK_DEMO_SPEED).
+    `safety` : démarre le superviseur de sûreté (bus → matrice → question au passager, alerte au proche).
     """
     rooms = rooms if rooms is not None else RoomManager()
     # Une seule instance du bus, partagée par toute l'application (app.state.bus) : les services s'y
@@ -241,18 +314,25 @@ def create_app(
     bus = bus if bus is not None else EventBus()
     rides = RideRegistry(rooms, publish=bus.publish)
     ctx = AppContext(rooms=rooms, bus=bus, rides=rides, shock_threshold_g=shock_threshold_g)
+    ctx.approach = ApproachTracker(rides, bus.publish)
     demo = demo if demo is not None else DemoOptions.from_env()
     if demo.enabled:
-        ctx.demos = DemoController(rooms, rides, bus.publish, _make_injector(ctx), demo)
+        ctx.demos = DemoController(rooms, rides, bus.publish, _make_injector(ctx), demo, approach=ctx.approach)
+    if safety:
+        ctx.safety = SafetySupervisor(bus, rooms, rides)
+        ctx.safety.start()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
         if ctx.demos is not None:
             await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
+        if ctx.safety is not None:
+            await ctx.safety.shutdown()
 
     app = FastAPI(title="Rafik backend", lifespan=lifespan)
     app.state.rooms, app.state.bus, app.state.rides, app.state.demos = rooms, bus, rides, ctx.demos
+    app.state.safety = ctx.safety
 
     # CORS ouvert pour le hackathon. `*` interdit les credentials, donc allow_credentials reste False.
     # (CORS concerne le navigateur — aperçu web, upload de voix ; pas les WebSockets natives des téléphones.)

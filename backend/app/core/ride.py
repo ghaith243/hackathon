@@ -173,9 +173,13 @@ class Ride:
     price_millimes: int  # entier : 1 TND = 1000 millimes (cf. contrat)
     planned_route: list[tuple[float, float]] = field(default_factory=list)  # (lat, lon) ; geo en tirera la géométrie
     driver_id: str | None = None
+    pickup: Place | None = None  # point de prise en charge, renseigné À LA CRÉATION (None : inconnu)
     # Sérialise les transitions d'une même course (cf. RideRegistry.transition).
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _state: State = field(default_factory=lambda: _STATES[RideState.REQUESTED], init=False, repr=False)
+    # Dernier message `ride_state` émis pour cette course : rejoué à un client qui se reconnecte (A-10).
+    # None tant qu'aucune transition n'a eu lieu (le `joined` porte déjà l'état de départ).
+    last_change: RideStateMessage | None = field(default=None, init=False, repr=False)
 
     @property
     def state(self) -> RideState:
@@ -206,6 +210,9 @@ class Ride:
 
 Publisher = Callable[[RideStateChangedEvent], Awaitable[None]]
 
+# Après ces états, plus d'alerte ni de question à rejouer à une reconnexion.
+_TERMINAL_STATES = frozenset({RideState.ARRIVED, RideState.CANCELLED})
+
 
 async def _publish_nowhere(event: RideStateChangedEvent) -> None:
     """Point d'accroche par défaut : personne n'écoute. `create_app` y branche `bus.publish`."""
@@ -229,6 +236,7 @@ class RideRegistry:
         destination: Place,
         price_millimes: int,
         planned_route: Iterable[tuple[float, float]] = (),
+        pickup: Place | None = None,
     ) -> Ride:
         if ride_id in self._rides:
             raise DuplicateRide(f"La course {ride_id} existe déjà")
@@ -238,6 +246,7 @@ class RideRegistry:
             destination=destination,
             price_millimes=price_millimes,
             planned_route=list(planned_route),
+            pickup=pickup,
         )
         self._rides[ride_id] = ride
         return ride
@@ -250,6 +259,11 @@ class RideRegistry:
 
     def has(self, ride_id: str) -> bool:
         return ride_id in self._rides
+
+    def last_change(self, ride_id: str) -> RideStateMessage | None:
+        """Dernier `ride_state` de la course, pour la reprise. None si inconnue ou jamais changée."""
+        ride = self._rides.get(ride_id)
+        return None if ride is None else ride.last_change
 
     async def reset(self, ride_id: str, *, reason: str | None = None) -> Ride:
         """Remplace la course par une neuve à `requested` (mêmes données), pour rejouer une démo.
@@ -267,6 +281,7 @@ class RideRegistry:
                 destination=old.destination,
                 price_millimes=old.price_millimes,
                 planned_route=list(old.planned_route),
+                pickup=old.pickup,
             )
             message = RideStateMessage(
                 state=RideState.REQUESTED, previous_state=previous, reason=reason, ts=at
@@ -274,7 +289,9 @@ class RideRegistry:
             event = RideStateChangedEvent(
                 ride_id=ride_id, previous=previous, new=RideState.REQUESTED, reason=reason, at=at
             )
+            fresh.last_change = message
             self._rides[ride_id] = fresh
+            self._rooms.forget(ride_id)  # plus d'alerte, de question ni de position d'avant la remise à zéro
             logger.info("ride=%s remise à zéro (%s -> requested)", ride_id, previous.value)
             try:
                 await self._publish(event)
@@ -311,6 +328,9 @@ class RideRegistry:
                 state=target, previous_state=ride.state, reason=reason, ts=at
             )
             previous = ride.change_state(target, driver_id)
+            ride.last_change = message  # synchrone avec le changement d'état : un join ne voit jamais un état périmé
+            if target in _TERMINAL_STATES:
+                self._rooms.end_of_ride(ride_id)
             event = RideStateChangedEvent(ride_id=ride_id, previous=previous, new=target, reason=reason, at=at)
             logger.info("ride=%s %s -> %s", ride_id, previous.value, target.value)
 

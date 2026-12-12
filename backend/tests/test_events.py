@@ -15,6 +15,7 @@ from app.core.events import (
     ALL_EVENT_TYPES,
     DestinationMovingAwayEvent,
     DistressReceivedEvent,
+    DriverApproachingEvent,
     DriverDeclaredEvent,
     Event,
     EventBus,
@@ -181,7 +182,7 @@ def test_subscribe_rejects_sync_callback_and_non_event_class():
 # --------------------------------------------------------------------------- #
 
 
-def test_the_eight_events_exist_with_the_agreed_names_and_are_immutable():
+def test_the_nine_events_exist_with_the_agreed_names_and_are_immutable():
     assert sorted(t.type for t in ALL_EVENT_TYPES) == sorted(
         [
             "ride_state_changed",
@@ -192,6 +193,7 @@ def test_the_eight_events_exist_with_the_agreed_names_and_are_immutable():
             "driver_declared",
             "passenger_answered",
             "distress_received",
+            "driver_approaching",
         ]
     )
     samples = [
@@ -203,6 +205,7 @@ def test_the_eight_events_exist_with_the_agreed_names_and_are_immutable():
         DriverDeclaredEvent(ride_id="r1", kind="breakdown"),
         PassengerAnsweredEvent(ride_id="r1", question_id="q-1", choice_id="ok"),
         DistressReceivedEvent(ride_id="r1"),
+        DriverApproachingEvent(ride_id="r1", lat=1, lon=1, distance_m=42.0),
     ]
     assert {type(e) for e in samples} == set(ALL_EVENT_TYPES)
     for event in samples:
@@ -307,3 +310,38 @@ def test_each_application_has_its_own_bus():
     assert create_app().state.bus is not create_app().state.bus  # pas d'état partagé entre tests
     shared = EventBus()
     assert create_app(bus=shared).state.bus is shared
+
+
+def test_drain_does_not_spin_when_a_finished_task_has_not_been_cleaned_up_yet():
+    """Régression : `gather` d'une tâche déjà terminée ne rend pas la main à la boucle.
+
+    Juste après `sleep(0)`, le callback s'est terminé mais son nettoyage (retrait de `_tasks`) attend encore son
+    tour : l'ancien `drain` tournait alors à vide pour toujours. Exécuté dans un sous-processus avec un délai
+    pour qu'un retour du bogue fasse ÉCHOUER le test (le sous-processus est tué) au lieu de bloquer pytest.
+    """
+    import subprocess
+    import sys
+
+    code = """
+import asyncio
+from app.core.events import EventBus, RouteDeviationEvent
+
+async def main():
+    bus = EventBus()
+    async def quick(event):
+        return None
+    bus.subscribe(RouteDeviationEvent, quick)
+    for _ in range(50):
+        await bus.publish(RouteDeviationEvent(ride_id="r1", lat=36.8, lon=10.18, distance_m=250.0))
+        await asyncio.sleep(0)  # tâche terminée, nettoyage encore en file
+        await bus.drain()
+    assert not bus._tasks
+    print("OK")
+
+asyncio.run(main())
+"""
+    try:
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        pytest.fail("drain() ne rend pas la main : boucle à vide")
+    assert result.returncode == 0 and "OK" in result.stdout, result.stderr
