@@ -1,0 +1,193 @@
+"""Orchestrateur (pattern Orchestrateur–travailleurs) : il ROUTE, rien d'autre.
+
+1. Règle d'urgence d'abord (sans LLM). Urgence -> superviseur de sûreté, et le routage s'arrête.
+2. Sinon, table de routage déterministe : type d'entrée (+ rôle de l'expéditeur) -> agent.
+3. Une seule exécution à la fois par (course, agent, type d'entrée) :
+   - événement capteur : un doublon arrivé pendant le traitement est ignoré (et tracé) ;
+   - message d'une personne : le DERNIER message en attente est traité ensuite, il n'est jamais perdu.
+4. L'agent tourne dans sa propre tâche : ni le WebSocket ni le bus n'attendent un agent.
+5. L'alerte aussi part dans sa propre tâche, AVANT toute trace : ni un téléphone lent, ni la fermeture
+   du WebSocket de l'appelant (annulation) ne peuvent la retarder ou la perdre.
+
+Aucune logique métier ici : pas de calcul de distance, pas de décision d'alerte, pas d'appel au LLM.
+
+Entrées :
+- `attach(bus, Event)` : abonnement au bus d'événements de A (on ne lit que `type`, `ride_id`, et
+  `distance_m` pour l'approche du chauffeur) ;
+- `handle_message(course_id, sender_role, message)` : appelé par la passerelle WebSocket (main.py)
+  avec le rôle de la CONNEXION, jamais celui déclaré par le client.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from .emergency import EmergencyRule, EmergencySignal
+from .journal import AgentName
+from .trace import TraceEmitter
+
+logger = logging.getLogger("rafik.orchestrator")
+
+# --------------------------------------------------------------------------- #
+# Table de routage (lisible telle quelle par le jury)
+# --------------------------------------------------------------------------- #
+
+EVENT_ROUTES: Mapping[str, AgentName] = {
+    "route_deviation": "guardian",
+    "destination_moving_away": "guardian",
+    "prolonged_stop": "guardian",
+    "shock_suspected": "guardian",
+    "driver_declared": "guardian",
+    "driver_approaching": "last_meter",  # nom d'événement à confirmer avec A
+}
+
+MESSAGE_ROUTES: Mapping[tuple[str, str], AgentName] = {
+    ("user_request", "passenger"): "concierge",  # texte ou voix
+    ("user_request", "trusted_contact"): "trusted_copilot",
+}
+
+# Garde de routage, pas un calcul : la distance vient de l'événement publié par A.
+LAST_METER_RADIUS_M = 50.0
+
+
+@dataclass(frozen=True)
+class Job:
+    """Ce qu'un agent reçoit : la course, le type d'entrée, et l'entrée elle-même (événement ou message)."""
+
+    course_id: str
+    kind: str
+    payload: Any
+    sender_role: str | None = None
+
+
+class Worker(Protocol):
+    name: AgentName
+
+    async def handle(self, job: Job) -> None: ...
+
+
+AlarmCallback = Callable[[EmergencySignal], Awaitable[None]]
+_Key = tuple[str, AgentName, str]
+
+
+class Orchestrator:
+    def __init__(
+        self,
+        *,
+        workers: Mapping[AgentName, Worker],
+        emergency: EmergencyRule,
+        on_emergency: AlarmCallback,
+        trace: TraceEmitter,
+    ) -> None:
+        self._workers = dict(workers)
+        self._emergency = emergency
+        self._on_emergency = on_emergency
+        self._trace = trace
+        self._running: set[_Key] = set()
+        self._pending: dict[_Key, Job] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    # ------------------------------------------------------------------ #
+    # Entrées
+    # ------------------------------------------------------------------ #
+
+    def attach(self, bus: Any, event_type: type) -> Callable[[], None]:
+        """S'abonne à tous les événements du bus de A (`event_type` = sa classe de base `Event`)."""
+        return bus.subscribe(event_type, self.handle_event)
+
+    async def handle_event(self, event: Any) -> None:
+        course_id, kind = event.ride_id, event.type
+        signal = self._emergency.check_event(event)
+        if signal is not None:
+            self._raise_alarm(signal)
+            return
+        agent = EVENT_ROUTES.get(kind)
+        if agent == "last_meter" and not _within_last_meter(event):
+            agent = None
+        await self._dispatch(Job(course_id, kind, event), agent, keep_latest=False)
+
+    async def handle_message(self, course_id: str, sender_role: str, message: Any) -> None:
+        signal = self._emergency.check_message(course_id, sender_role, message)
+        if signal is not None:
+            self._raise_alarm(signal)
+            return
+        kind = getattr(message, "type", "unknown")
+        agent = MESSAGE_ROUTES.get((kind, sender_role))
+        await self._dispatch(Job(course_id, kind, message, sender_role), agent, keep_latest=True)
+
+    async def drain(self) -> None:
+        """Attend la fin de tous les agents lancés (tests, arrêt propre)."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    # ------------------------------------------------------------------ #
+    # Urgence
+    # ------------------------------------------------------------------ #
+
+    def _raise_alarm(self, signal: EmergencySignal) -> None:
+        """Synchrone : la tâche d'alerte existe avant que l'appelant ne puisse être suspendu ou annulé."""
+        self._spawn(self._alarm(signal))
+
+    async def _alarm(self, signal: EmergencySignal) -> None:
+        try:
+            await self._on_emergency(signal)  # le superviseur d'abord, la trace ensuite
+        except Exception:
+            # Ne jamais avaler en silence : c'est l'alerte la plus importante du système.
+            logger.critical(
+                "ALERTE NON TRANSMISE au superviseur (course %s, %s)", signal.course_id, signal.kind, exc_info=True
+            )
+        finally:
+            await self._trace.decision(
+                signal.course_id, "emergency_rule", "emergency", f"{signal.kind} ({signal.source}) -> superviseur"
+            )
+
+    # ------------------------------------------------------------------ #
+    # Routage et anti-doublon
+    # ------------------------------------------------------------------ #
+
+    async def _dispatch(self, job: Job, agent: AgentName | None, *, keep_latest: bool) -> None:
+        if agent is None or agent not in self._workers:
+            await self._trace.decision(job.course_id, "orchestrator", "ignored", f"{job.kind} : aucun agent")
+            return
+        key: _Key = (job.course_id, agent, job.kind)
+        if key in self._running:
+            if keep_latest:
+                self._pending[key] = job
+                await self._trace.decision(job.course_id, "orchestrator", "queued", f"{job.kind} -> {agent} (en attente)")
+            else:
+                await self._trace.decision(job.course_id, "orchestrator", "ignored", f"{job.kind} -> {agent} déjà en cours")
+            return
+        # Aucun `await` entre le test, l'ajout et la création de la tâche : la clé ne peut pas rester
+        # bloquée (le `finally` de _run_series la libère toujours), et deux entrées ne se croisent pas.
+        self._running.add(key)
+        task = self._spawn(self._run_series(key, self._workers[agent], job))
+        # Filet : une tâche annulée AVANT son premier pas n'exécute jamais son `finally`.
+        task.add_done_callback(lambda _: self._running.discard(key))
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)  # référence forte : sinon la tâche peut être ramassée avant la fin
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _run_series(self, key: _Key, worker: Worker, job: Job | None) -> None:
+        try:
+            if job is not None:
+                await self._trace.decision(job.course_id, "orchestrator", "route", f"{job.kind} -> {worker.name}")
+            while job is not None:
+                try:
+                    await worker.handle(job)
+                except Exception:
+                    logger.exception("agent %s en échec (course %s, %s)", worker.name, job.course_id, job.kind)
+                job = self._pending.pop(key, None)
+        finally:
+            self._running.discard(key)
+
+
+def _within_last_meter(event: Any) -> bool:
+    distance = getattr(event, "distance_m", None)
+    return isinstance(distance, (int, float)) and distance <= LAST_METER_RADIUS_M
