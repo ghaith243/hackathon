@@ -55,17 +55,19 @@ class RouteDeviationEvent(Event):
     lat: float
     lon: float
     distance_m: float  # écart à l'itinéraire prévu
+    distance_to_destination_m: float | None = None  # contexte pour le gardien
 
 
 @dataclass(frozen=True, kw_only=True)
 class DestinationMovingAwayEvent(Event):
-    """Le véhicule s'éloigne de la destination."""
+    """Le véhicule s'éloigne de la destination (la distance a augmenté plusieurs positions de suite)."""
 
     type: ClassVar[str] = "destination_moving_away"
     lat: float
     lon: float
     distance_to_destination_m: float
-    delta_m: float  # augmentation de la distance depuis la mesure précédente
+    delta_m: float  # augmentation TOTALE de la distance sur la série de positions
+    consecutive_positions: int = 1  # longueur de la série (la « tendance »)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -76,6 +78,7 @@ class ProlongedStopEvent(Event):
     lat: float
     lon: float
     stopped_for_s: float
+    distance_to_destination_m: float | None = None  # contexte pour le gardien
 
 
 @dataclass(frozen=True, kw_only=True)

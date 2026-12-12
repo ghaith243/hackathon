@@ -126,10 +126,14 @@ class GpsSample:
     ride_id: str
     lat: float
     lon: float
-    speed_mps: float  # vitesse du véhicule (indépendante du facteur de rejeu)
+    # Vitesse du véhicule (indépendante du facteur de rejeu). None si la source ne la fournit pas
+    # (téléphone réel) : le service géo la dérive alors des positions.
+    speed_mps: float | None
     heading_deg: float | None  # None tant qu'on n'a pas bougé
-    ts: datetime  # instant réel de l'émission
-    speed_factor: int  # facteur de rejeu courant : à x5, les durées réelles sont 5 fois plus courtes
+    ts: datetime  # instant de la mesure (rejeu : instant réel de l'émission)
+    # Facteur de rejeu : à x5, les durées réelles sont 5 fois plus courtes que celles du véhicule.
+    # Le service géo multiplie les durées par ce facteur ; 1 pour une vraie position.
+    speed_factor: int = 1
 
 
 PositionSink = Callable[[GpsSample], Awaitable[None]]
