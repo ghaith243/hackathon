@@ -1,18 +1,30 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import { Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+import { ConnectionIndicator } from '@/components/ConnectionIndicator';
 
-SplashScreen.preventAutoHideAsync();
-
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
+/**
+ * Navigation en pile : écran de choix du rôle, puis l'espace du rôle (passager/, chauffeur/, proche/).
+ * Dossiers « normaux » et non des groupes `(passager)` : un groupe n'apparaît pas dans l'adresse, donc
+ * `(passager)/index` et `(chauffeur)/index` seraient tous deux « / », comme l'écran de choix du rôle.
+ *
+ * L'indicateur de connexion est dans l'en-tête de chaque espace : visible partout, sans gêner l'écran.
+ */
+export default function RootLayout() {
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
-    </ThemeProvider>
+    <>
+      <StatusBar style="dark" />
+      <Stack
+        screenOptions={{
+          headerRight: () => <ConnectionIndicator />,
+          headerBackTitle: 'Rôle',
+          headerTitleStyle: { fontSize: 20, fontWeight: '700' },
+        }}>
+        <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Screen name="passager/index" options={{ title: 'Passager' }} />
+        <Stack.Screen name="chauffeur/index" options={{ title: 'Chauffeur' }} />
+        <Stack.Screen name="proche/index" options={{ title: 'Proche' }} />
+      </Stack>
+    </>
   );
 }

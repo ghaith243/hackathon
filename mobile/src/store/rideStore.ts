@@ -1,0 +1,132 @@
+/**
+ * État de la course partagé par tous les écrans (passager, chauffeur, proche, trace, démo).
+ *
+ * Copie locale de ce que le serveur a décidé : le mobile ne décide rien. Les actions `apply*` ne sont appelées
+ * que par ws/sync.ts, à partir des messages reçus. Les écrans lisent avec un sélecteur :
+ *   const rideState = useRideStore((s) => s.rideState);
+ * pour n'être redessinés que si cette valeur change (pas à chaque position de la voiture).
+ */
+
+import { create } from 'zustand';
+
+import type { ConnectionStatus } from '@/ws/client';
+import type {
+  AgentTrace,
+  ErrorMessage,
+  GuardianQuestion,
+  RideProposal,
+  RideState,
+  RideStateChanged,
+  Role,
+  TrustedAlert,
+  VehiclePosition,
+} from '@/protocol';
+
+const MAX_ALERTS = 50;
+const MAX_TRACES = 200;
+
+/** Question du gardien avec l'instant (ms, horloge du téléphone) où l'attente T1 se termine. */
+export type PendingGuardianQuestion = GuardianQuestion & { received_at: number; deadline_at: number };
+
+export interface RideStore {
+  // --- Session ---
+  role: Role | null;
+  userId: string | null;
+  courseId: string | null;
+  connection: ConnectionStatus;
+  /** Problème de configuration (adresse du serveur) à annoncer, ou null. */
+  configProblem: string | null;
+  /** Dernière erreur renvoyée par le serveur. */
+  lastError: ErrorMessage | null;
+
+  // --- Course (décidée par le serveur) ---
+  rideState: RideState | null;
+  previousRideState: RideState | null;
+  stateReason: string | null;
+  /** Instant (ms) du dernier changement d'état reçu. */
+  stateUpdatedAt: number | null;
+  vehicle: VehiclePosition | null;
+  proposal: RideProposal | null;
+  guardianQuestion: PendingGuardianQuestion | null;
+  alerts: TrustedAlert[];
+  traces: AgentTrace[];
+
+  // --- Actions ---
+  beginSession: (role: Role, userId: string, courseId: string) => void;
+  endSession: () => void;
+  setConnection: (status: ConnectionStatus) => void;
+  setConfigProblem: (problem: string | null) => void;
+  setLastError: (error: ErrorMessage | null) => void;
+  applyJoined: (state: RideState) => void;
+  applyRideState: (message: RideStateChanged) => void;
+  applyVehicle: (message: VehiclePosition) => void;
+  applyProposal: (message: RideProposal) => void;
+  applyGuardianQuestion: (message: GuardianQuestion) => void;
+  /** Appelée quand le passager a répondu (ou que la question a expiré). */
+  clearGuardianQuestion: (questionId: string) => void;
+  clearProposal: (proposalId: string) => void;
+  addAlert: (message: TrustedAlert) => void;
+  addTrace: (message: AgentTrace) => void;
+}
+
+const emptyRide = {
+  rideState: null,
+  previousRideState: null,
+  stateReason: null,
+  stateUpdatedAt: null,
+  vehicle: null,
+  proposal: null,
+  guardianQuestion: null,
+  alerts: [],
+  traces: [],
+} satisfies Partial<RideStore>;
+
+/** Garde les `max` derniers éléments (les plus récents à la fin). */
+function appendCapped<T>(list: T[], item: T, max: number): T[] {
+  const next = [...list, item];
+  return next.length > max ? next.slice(next.length - max) : next;
+}
+
+export const useRideStore = create<RideStore>()((set) => ({
+  role: null,
+  userId: null,
+  courseId: null,
+  connection: 'idle',
+  configProblem: null,
+  lastError: null,
+  ...emptyRide,
+
+  beginSession: (role, userId, courseId) =>
+    set({ role, userId, courseId, configProblem: null, lastError: null, ...emptyRide }),
+  endSession: () => set({ role: null, userId: null, courseId: null, lastError: null, ...emptyRide }),
+  setConnection: (connection) => set({ connection }),
+  setConfigProblem: (configProblem) => set({ configProblem }),
+  setLastError: (lastError) => set({ lastError }),
+
+  applyJoined: (state) =>
+    set((s) => ({
+      rideState: state,
+      // À la reconnexion, l'état a pu changer pendant la coupure : on garde l'ancien comme « précédent ».
+      previousRideState: s.rideState !== state ? s.rideState : s.previousRideState,
+      stateUpdatedAt: Date.now(),
+    })),
+  applyRideState: (message) =>
+    set((s) => ({
+      rideState: message.state,
+      previousRideState: message.previous_state ?? s.rideState,
+      stateReason: message.reason ?? null,
+      stateUpdatedAt: Date.now(),
+    })),
+  applyVehicle: (vehicle) => set({ vehicle }),
+  applyProposal: (proposal) => set({ proposal }),
+  applyGuardianQuestion: (message) => {
+    const now = Date.now();
+    set({ guardianQuestion: { ...message, received_at: now, deadline_at: now + message.timeout_s * 1000 } });
+  },
+  clearGuardianQuestion: (questionId) =>
+    set((s) => (s.guardianQuestion?.question_id === questionId ? { guardianQuestion: null } : s)),
+  clearProposal: (proposalId) =>
+    set((s) => (s.proposal?.proposal_id === proposalId ? { proposal: null } : s)),
+  addAlert: (message) => set((s) => ({ alerts: appendCapped(s.alerts, message, MAX_ALERTS) })),
+  addTrace: (message) => set((s) => ({ traces: appendCapped(s.traces, message, MAX_TRACES) })),
+}));

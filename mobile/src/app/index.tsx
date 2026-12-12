@@ -1,98 +1,90 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
+/**
+ * Choix du rôle : trois très grands boutons. Le rôle est gardé dans le store (en mémoire, pas sur le disque :
+ * en démo, on repart volontairement de cet écran à chaque lancement) et la connexion à la course démarre ici.
+ */
+
+import * as Haptics from 'expo-haptics';
+import { router, type Href } from 'expo-router';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import type { Role } from '@/protocol';
+import { startRideSession } from '@/ws/sync';
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
-  }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
-  return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
-  );
+interface RoleOption {
+  role: Role;
+  label: string;
+  hint: string;
+  href: Href;
+  color: string;
 }
 
-export default function HomeScreen() {
+const OPTIONS: RoleOption[] = [
+  {
+    role: 'passenger',
+    label: 'Passager',
+    hint: 'Ouvre l’espace passager, pour commander et suivre une course à la voix.',
+    href: '/passager',
+    color: '#0B4F9C',
+  },
+  {
+    role: 'driver',
+    label: 'Chauffeur',
+    hint: 'Ouvre l’espace chauffeur.',
+    href: '/chauffeur',
+    color: '#1E5E2E',
+  },
+  {
+    role: 'trusted_contact',
+    label: 'Proche',
+    hint: 'Ouvre l’espace du proche de confiance, pour suivre le trajet.',
+    href: '/proche',
+    color: '#6B2A7A',
+  },
+];
+
+export default function RoleChoiceScreen() {
+  const choose = (option: RoleOption) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    // Même si l'adresse du serveur est mal configurée, on ouvre l'écran : l'indicateur annonce le problème.
+    startRideSession(option.role);
+    router.push(option.href);
+  };
+
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
-
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
-
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
-
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+    <SafeAreaView style={styles.screen}>
+      <Text style={styles.title} accessibilityRole="header">
+        Rafik
+      </Text>
+      <Text style={styles.subtitle}>Qui êtes-vous ?</Text>
+      <View style={styles.buttons}>
+        {OPTIONS.map((option) => (
+          <Pressable
+            key={option.role}
+            accessibilityRole="button"
+            accessibilityLabel={option.label}
+            accessibilityHint={option.hint}
+            onPress={() => choose(option)}
+            style={({ pressed }) => [
+              styles.button,
+              { backgroundColor: option.color },
+              pressed && styles.pressed,
+            ]}>
+            <Text style={styles.buttonText}>{option.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
-  },
+  screen: { flex: 1, backgroundColor: '#FFFFFF', paddingHorizontal: 20, paddingBottom: 20 },
+  title: { fontSize: 40, fontWeight: '800', color: '#111111', textAlign: 'center', marginTop: 12 },
+  subtitle: { fontSize: 24, color: '#333333', textAlign: 'center', marginBottom: 16 },
+  buttons: { flex: 1, gap: 16 },
+  // Boutons qui se partagent l'écran : chacun fait bien plus que les 64 px minimum du CLAUDE.md.
+  button: { flex: 1, minHeight: 120, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  pressed: { opacity: 0.8 },
+  buttonText: { fontSize: 36, fontWeight: '800', color: '#FFFFFF' },
 });
