@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from .core.events import DriverDeclaredEvent, Event, EventBus, ShockSuspectedEvent
 from .core.ride import RideRegistry, UnknownRide
@@ -34,8 +34,10 @@ from .protocol import (
     ImpactHint,
     Join,
     Joined,
+    PassengerAnswer,
     Role,
     RideState,
+    UserRequest,
     dump,
     parse_client_message,
 )
@@ -127,6 +129,7 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
     L'orchestrateur et les agents viendront s'y brancher ; `rooms.send_to_role` servira par exemple à écrire au proche seul.
     """
     msg.sender_role = conn.role  # on ne fait jamais confiance au client pour dire qui il est
+    _close_answered_question(ctx, conn, msg)
     if isinstance(msg, DemoTrigger):
         await _handle_demo_trigger(ctx, conn, msg)
         return
@@ -136,6 +139,38 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
         except Exception:  # noqa: BLE001 — le relais à la salle ne dépend pas du bus
             logger.exception("publication de %s en échec (ride=%s)", event.type, conn.ride_id)
     await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
+
+
+def _close_answered_question(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+    """Le passager répond à une question du gardien : elle ne sera plus rejouée à une reconnexion.
+
+    Seul le PASSAGER ferme la question : `user_request` est permis à tous les rôles, et un chauffeur ne doit
+    pas pouvoir faire disparaître la question posée au passager. Fermer la question n'arrête aucune escalade.
+    """
+    if conn.role != Role.PASSENGER:
+        return
+    if isinstance(msg, PassengerAnswer):
+        ctx.rooms.answer_question(conn.ride_id, msg.question_id)
+    elif isinstance(msg, UserRequest) and msg.reply_to is not None:
+        ctx.rooms.answer_question(conn.ride_id, msg.reply_to)
+
+
+def _welcome(ctx: AppContext, conn: Connection) -> list[BaseModel]:
+    """Accueil d'une connexion : `joined`, puis de quoi reprendre une course commencée (A-10).
+
+    Ordre : joined, ride_state, vehicle_position, alertes (proche), question du gardien (passager).
+    Synchrone : l'instantané est cohérent. Course inconnue ou jamais changée : `joined` seul.
+    """
+    try:
+        state = ctx.rides.get(conn.ride_id).state
+    except UnknownRide:
+        state = RideState.REQUESTED
+    messages: list[BaseModel] = [Joined(course_id=conn.ride_id, role=conn.role, state=state)]
+    last_change = ctx.rides.last_change(conn.ride_id)
+    if last_change is not None:
+        messages.append(last_change)  # sérialisé aussitôt : aucune copie utile
+    messages.extend(ctx.rooms.resume_messages(conn.ride_id, conn.role))
+    return messages
 
 
 async def _handle_demo_trigger(ctx: AppContext, conn: Connection, msg: DemoTrigger) -> None:
@@ -194,15 +229,11 @@ async def serve_connection(ws: WebSocket, ctx: AppContext) -> None:
 
     # Une salle par course (`course_id` dans le contrat v1, `ride_id` dans le vocabulaire des salles).
     conn = Connection(ws=ws, ride_id=first.course_id, role=first.role)
-    rooms.join(conn)
     try:
         logger.info("join ride=%s role=%s", conn.ride_id, conn.role)
-        # État réel de la course si elle existe (créée par la démo ou le registre), sinon l'état de départ.
-        try:
-            state = ctx.rides.get(conn.ride_id).state
-        except UnknownRide:
-            state = RideState.REQUESTED
-        await rooms.send_to(conn, Joined(course_id=conn.ride_id, role=conn.role, state=state))
+        # Inscription + accueil (joined, puis reprise de la course) sous le verrou d'envoi de la connexion.
+        if not await rooms.join_with_welcome(conn, lambda: _welcome(ctx, conn)):
+            return
 
         # --- 2. Boucle de réception : une erreur renvoie `error` mais ne coupe pas la connexion ---
         while True:
