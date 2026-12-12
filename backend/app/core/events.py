@@ -183,6 +183,9 @@ class EventBus:
         Utile pour les tests et l'arrêt propre de l'application."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # `gather` d'une tâche DÉJÀ terminée ne rend pas la main à la boucle : sans ce `sleep(0)`, le callback qui
+            # retire la tâche de `_tasks` n'a jamais son tour et cette boucle tourne à vide (bogue vu en Python 3.13).
+            await asyncio.sleep(0)
 
     @staticmethod
     async def _run(callback: Callable[[Any], Awaitable[None]], event: Event) -> None:

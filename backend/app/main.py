@@ -17,10 +17,11 @@ from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
-from .core.events import DriverDeclaredEvent, Event, EventBus, ShockSuspectedEvent
+from .core.events import DriverDeclaredEvent, Event, EventBus, PassengerAnsweredEvent, ShockSuspectedEvent
 from .core.ride import RideRegistry, UnknownRide
 from .core.rooms import Connection, RoomManager
 from .geo.demo import DemoController, DemoOptions, DemoScenario
+from .safety.supervisor import SafetySupervisor
 from .protocol import (
     MAX_MESSAGE_BYTES,
     PROTOCOL_VERSION,
@@ -106,6 +107,7 @@ class AppContext:
     rides: RideRegistry
     shock_threshold_g: float = DEFAULT_SHOCK_THRESHOLD_G
     demos: DemoController | None = None  # None : démo désactivée
+    safety: SafetySupervisor | None = None  # None : superviseur de sûreté non démarré (tests)
 
 
 def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: float) -> list[Event]:
@@ -118,6 +120,8 @@ def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: f
         return [DriverDeclaredEvent(ride_id=ride_id, kind=msg.kind, details=msg.details)]
     if isinstance(msg, ImpactHint) and msg.magnitude_g >= shock_threshold_g:
         return [ShockSuspectedEvent(ride_id=ride_id, at=msg.ts, magnitude_g=msg.magnitude_g)]
+    if isinstance(msg, PassengerAnswer) and msg.sender_role == Role.PASSENGER:
+        return [PassengerAnsweredEvent(ride_id=ride_id, question_id=msg.question_id, choice_id=msg.choice_id, text=msg.text)]
     return []
 
 
@@ -261,10 +265,12 @@ def create_app(
     bus: EventBus | None = None,
     demo: DemoOptions | None = None,
     shock_threshold_g: float = DEFAULT_SHOCK_THRESHOLD_G,
+    safety: bool = True,
 ) -> FastAPI:
     """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn.
 
     `demo` : options des déclencheurs de démo (par défaut lues dans l'environnement : RAFIK_DEMO, RAFIK_DEMO_SPEED).
+    `safety` : démarre le superviseur de sûreté (bus → matrice → question au passager, alerte au proche).
     """
     rooms = rooms if rooms is not None else RoomManager()
     # Une seule instance du bus, partagée par toute l'application (app.state.bus) : les services s'y
@@ -275,15 +281,21 @@ def create_app(
     demo = demo if demo is not None else DemoOptions.from_env()
     if demo.enabled:
         ctx.demos = DemoController(rooms, rides, bus.publish, _make_injector(ctx), demo)
+    if safety:
+        ctx.safety = SafetySupervisor(bus, rooms, rides)
+        ctx.safety.start()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
         if ctx.demos is not None:
             await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
+        if ctx.safety is not None:
+            await ctx.safety.shutdown()
 
     app = FastAPI(title="Rafik backend", lifespan=lifespan)
     app.state.rooms, app.state.bus, app.state.rides, app.state.demos = rooms, bus, rides, ctx.demos
+    app.state.safety = ctx.safety
 
     # CORS ouvert pour le hackathon. `*` interdit les credentials, donc allow_credentials reste False.
     # (CORS concerne le navigateur — aperçu web, upload de voix ; pas les WebSockets natives des téléphones.)

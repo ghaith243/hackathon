@@ -118,6 +118,13 @@ class RoomManager:
             alerts.append(message.model_copy(deep=True))
             del alerts[: -self._max_open_alerts]  # plafond : on garde les plus récentes
 
+    def last_position(self, ride_id: str) -> VehiclePosition | None:
+        """Dernière position du véhicule émise pour cette course (copie), ou None."""
+        memory = self._memory.get(ride_id)
+        if memory is None or memory.position is None:
+            return None
+        return memory.position.model_copy(deep=True)
+
     def answer_question(self, ride_id: str, question_id: str) -> bool:
         """Le passager a répondu : la question n'est plus à rejouer. Une réponse à une ANCIENNE question
         (autre `question_id`) ne ferme pas la question courante. Retourne True si une question a été fermée."""
