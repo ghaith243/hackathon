@@ -25,6 +25,9 @@ function bindStoreOnce(): void {
   rideSocket.on('guardian_question', (m) => store().applyGuardianQuestion(m));
   rideSocket.on('trusted_alert', (m) => store().addAlert(m));
   rideSocket.on('agent_trace', (m) => store().addTrace(m));
+  rideSocket.onPending((m) => {
+    if (m.type === 'last_meter') store().applyLastMeter(m);
+  });
   rideSocket.on('error', (m) => {
     console.warn(`[ws] erreur serveur ${m.code}: ${m.message}`);
     store().setLastError(m);

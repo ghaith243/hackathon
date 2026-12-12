@@ -43,3 +43,45 @@ export const spacing = {
 export const MIN_TOUCH = 64;
 /** Diamètre du bouton « Appuyez et parlez ». */
 export const MIC_SIZE = 220;
+
+/** Surface plus claire (cartes mises en avant). Texte sur cette surface : contraste ≥ 12:1. */
+export const surfaceRaised = '#252D38';
+
+/**
+ * Polices (chargées dans _layout.tsx) :
+ * - Atkinson Hyperlegible, pour le texte : dessinée par le Braille Institute pour les personnes malvoyantes ;
+ *   lettres ambiguës bien distinctes (0/O, 1/l/I), utile pour lire une plaque.
+ * - Space Grotesk, pour les titres et les grands chiffres : chiffres larges et ouverts.
+ */
+export const fonts = {
+  text: 'AtkinsonHyperlegible_400Regular',
+  textBold: 'AtkinsonHyperlegible_700Bold',
+  display: 'SpaceGrotesk_700Bold',
+  displayMedium: 'SpaceGrotesk_500Medium',
+} as const;
+
+/** Tailles d'affichage des moments forts (distance, prix, code). */
+export const displaySize = {
+  number: 96,
+  code: 48,
+} as const;
+
+export const radius = {
+  md: 16,
+  lg: 24,
+  pill: 999,
+} as const;
+
+/**
+ * Mouvement : il explique (état, origine, proximité), il ne décore pas. Ressorts plutôt que durées fixes.
+ * Si « Réduire les animations » est activé sur le téléphone, les composants remplacent le mouvement par un fondu
+ * ou rien (useReducedMotion de Reanimated).
+ */
+export const motion = {
+  spring: { damping: 18, stiffness: 180, mass: 1 },
+  snappy: { damping: 20, stiffness: 300, mass: 1 },
+  pressScale: 0.96,
+  duration: { fast: 180, base: 320 },
+  /** Entrée en cascade des blocs d'un écran (ms par bloc). */
+  stagger: 50,
+} as const;

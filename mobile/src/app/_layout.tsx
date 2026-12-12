@@ -1,8 +1,14 @@
+import {
+  AtkinsonHyperlegible_400Regular,
+  AtkinsonHyperlegible_700Bold,
+} from '@expo-google-fonts/atkinson-hyperlegible';
+import { SpaceGrotesk_500Medium, SpaceGrotesk_700Bold } from '@expo-google-fonts/space-grotesk';
+import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
 import { ConnectionIndicator } from '@/components/ConnectionIndicator';
-import { colors, fontSize } from '@/theme';
+import { colors, fonts, fontSize } from '@/theme';
 
 /**
  * Navigation en pile : écran de choix du rôle, puis l'espace du rôle (passager/, chauffeur/, proche/).
@@ -13,6 +19,16 @@ import { colors, fontSize } from '@/theme';
  * L'indicateur de connexion est dans l'en-tête de chaque espace : visible partout, sans gêner l'écran.
  */
 export default function RootLayout() {
+  // Polices embarquées dans l'app (pas de réseau). En cas d'échec, on affiche quand même avec la police du système :
+  // un écran vide serait un silence.
+  const [loaded, error] = useFonts({
+    AtkinsonHyperlegible_400Regular,
+    AtkinsonHyperlegible_700Bold,
+    SpaceGrotesk_500Medium,
+    SpaceGrotesk_700Bold,
+  });
+  if (!loaded && !error) return null;
+
   return (
     <>
       <StatusBar style="light" />
@@ -22,12 +38,14 @@ export default function RootLayout() {
           headerBackTitle: 'Rôle',
           headerStyle: { backgroundColor: colors.background },
           headerTintColor: colors.accent,
-          headerTitleStyle: { fontSize: fontSize.body, fontWeight: '700', color: colors.text },
+          headerTitleStyle: { fontSize: fontSize.body, fontFamily: fonts.textBold, color: colors.text },
+          headerShadowVisible: false,
           contentStyle: { backgroundColor: colors.background },
         }}>
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="passager/index" options={{ title: 'Passager' }} />
         <Stack.Screen name="passager/confirmation" options={{ title: 'Confirmation' }} />
+        <Stack.Screen name="passager/dernier-metre" options={{ title: 'Votre chauffeur' }} />
         <Stack.Screen name="chauffeur/index" options={{ title: 'Chauffeur' }} />
         <Stack.Screen name="proche/index" options={{ title: 'Proche' }} />
       </Stack>

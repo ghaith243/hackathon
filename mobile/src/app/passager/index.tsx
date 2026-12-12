@@ -12,17 +12,24 @@
  * Jamais de silence : chaque étape vibre ou parle ; l'attente a son son et un délai max (src/voice/request.ts).
  */
 
-import { router } from 'expo-router';
+import { router, useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { announce, isScreenReaderOn } from '@/a11y/announce';
 import * as haptics from '@/a11y/haptics';
+import { PROXIMITY_START_M } from '@/a11y/proximity';
+import { MicButton, type MicMode } from '@/components/MicButton';
+import { AppText } from '@/components/ui/AppText';
+import { BigButton } from '@/components/ui/BigButton';
+import { Reveal } from '@/components/ui/Reveal';
 import { FAVORITES, type Favorite } from '@/favorites';
 import { RIDE_STATE_LABELS } from '@/labels';
-import { useRideStore } from '@/store/rideStore';
-import { colors, fontSize, MIC_SIZE, MIN_TOUCH, spacing } from '@/theme';
+import { distanceM } from '@/geo';
+import { DEMO_PICKUP } from '@/pending-contract';
+import { type RideStore, useRideStore, WAITING_FOR_CAR } from '@/store/rideStore';
+import { colors, fonts, fontSize, MIN_TOUCH, radius, spacing } from '@/theme';
 import { type RecordingResult, useVoiceRecorder } from '@/voice/recorder';
 import { useConciergeRequest } from '@/voice/request';
 
@@ -31,6 +38,17 @@ const WELCOME =
   'Vos destinations favorites sont en dessous.';
 /** Laisse TalkBack / VoiceOver lire le titre de l'écran avant l'accueil (valeur à ajuster sur téléphone). */
 const WELCOME_DELAY_MS = 700;
+
+/**
+ * Faut-il ouvrir le dernier mètre ? Oui si le chauffeur est arrivé, si le serveur a envoyé `last_meter`, ou si la
+ * voiture est à moins de 50 m du point de prise en charge. Renvoie un booléen : l'accueil n'est redessiné que
+ * quand la réponse change, pas à chaque position GPS.
+ */
+function lastMeterDue(s: RideStore): boolean {
+  if (!s.rideState || !WAITING_FOR_CAR.has(s.rideState)) return false;
+  if (s.rideState === 'driver_arrived' || s.lastMeter) return true;
+  return !!s.vehicle && distanceM(s.vehicle, s.acceptedPickup ?? DEMO_PICKUP) <= PROXIMITY_START_M;
+}
 
 type MicPhase = 'idle' | 'starting' | 'recording' | 'finishing';
 
@@ -44,6 +62,10 @@ export default function PassengerHomeScreen() {
   const rideState = useRideStore((s) => s.rideState);
   const configProblem = useRideStore((s) => s.configProblem);
   const proposal = useRideStore((s) => s.proposal);
+  const showLastMeter = useRideStore(lastMeterDue);
+  // Un écran ouvert par-dessus (confirmation, dernier mètre) parle à sa place : pas de doublon d'annonce.
+  const focused = useIsFocused();
+  const lastMeterOpened = useRef(false);
   const lastAnnouncedState = useRef<string | null>(null);
   const openedProposal = useRef<string | null>(null);
 
@@ -102,11 +124,12 @@ export default function PassengerHomeScreen() {
   // Chaque changement d'état de la course est annoncé (sauf le premier, pour ne pas couvrir l'accueil).
   useEffect(() => {
     if (!rideState) return;
-    if (lastAnnouncedState.current !== null && lastAnnouncedState.current !== rideState) {
+    if (focused && lastAnnouncedState.current !== null && lastAnnouncedState.current !== rideState) {
       haptics.attention();
       announce(`Course : ${RIDE_STATE_LABELS[rideState]}.`, { interrupt: true });
     }
     lastAnnouncedState.current = rideState;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- on réagit au changement d'état, pas au focus
   }, [rideState]);
 
   // Une proposition arrive : on ouvre la confirmation, une seule fois par proposition.
@@ -115,6 +138,14 @@ export default function PassengerHomeScreen() {
     openedProposal.current = proposal.proposal_id;
     router.push('/passager/confirmation');
   }, [proposal]);
+
+  // Dernier mètre : ouvert une fois par approche ; ré-armé quand la passagère n'attend plus sa voiture.
+  useEffect(() => {
+    if (!rideState || !WAITING_FOR_CAR.has(rideState)) lastMeterOpened.current = false;
+    if (!showLastMeter || lastMeterOpened.current) return;
+    lastMeterOpened.current = true;
+    router.push('/passager/dernier-metre');
+  }, [showLastMeter, rideState]);
 
   const beginRecording = async () => {
     if (phaseRef.current !== 'idle') return;
@@ -154,12 +185,10 @@ export default function PassengerHomeScreen() {
   };
 
   const onFavorite = (favorite: Favorite) => {
-    haptics.tap();
     request.sendText(`Je veux aller à ${favorite.name}, ${favorite.detail}`);
   };
 
   const onToggleWriting = () => {
-    haptics.tap();
     const next = !writing;
     setWriting(next);
     announce(next ? 'Zone de saisie ouverte, sous ce bouton.' : 'Zone de saisie fermée.', { interrupt: true });
@@ -182,6 +211,7 @@ export default function PassengerHomeScreen() {
   const stateLabel = rideState ? RIDE_STATE_LABELS[rideState] : 'En attente du serveur';
   const recording = phase === 'recording';
   const busy = phase === 'starting' || phase === 'finishing';
+  const micMode: MicMode = recording ? 'listening' : request.waiting ? 'thinking' : 'idle';
   const micText = recording ? 'Je vous\nécoute' : request.waiting ? 'Je\nréfléchis' : 'Appuyez\net parlez';
   const micLabel = recording ? 'Arrêter et envoyer' : 'Appuyez et parlez';
   const micHint = recording
@@ -192,48 +222,41 @@ export default function PassengerHomeScreen() {
   return (
     <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View>
-          <Text accessibilityRole="header" style={styles.title}>
+        <Reveal index={0}>
+          <AppText variant="hero" accessibilityRole="header">
             Où allez-vous ?
-          </Text>
-          <Text accessibilityLabel={`État de la course : ${stateLabel}`} style={styles.status}>
-            {stateLabel}
-          </Text>
+          </AppText>
+          <View style={styles.statusRow} accessible accessibilityLabel={`État de la course : ${stateLabel}`}>
+            <View style={styles.statusDot} />
+            <AppText variant="caption">{stateLabel}</AppText>
+          </View>
           {configProblem && (
-            <Text accessibilityRole="alert" style={styles.problem}>
+            <AppText accessibilityRole="alert" style={styles.problem}>
               {configProblem}
-            </Text>
+            </AppText>
           )}
-        </View>
+        </Reveal>
 
-        <View style={styles.micZone}>
-          <Pressable
-            accessibilityRole="button"
+        <Reveal index={1} style={styles.micZone}>
+          <MicButton
+            mode={micMode}
+            text={micText}
             accessibilityLabel={micLabel}
             accessibilityHint={micHint}
             accessibilityState={{ busy: busy || request.waiting }}
             onPressIn={onPressIn}
             onPressOut={onPressOut}
             onPress={onPress}
-            style={({ pressed }) => [
-              styles.mic,
-              (pressed || recording) && styles.micPressed,
-              recording && styles.micRecording,
-            ]}>
-            <Text style={styles.micText}>{micText}</Text>
-          </Pressable>
-        </View>
+          />
+        </Reveal>
 
-        <View style={styles.block}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={writing ? 'Fermer la saisie' : 'Écrire ma demande'}
+        <Reveal index={2} style={styles.block}>
+          <BigButton
+            label={writing ? 'Fermer la saisie' : 'Écrire ma demande'}
             accessibilityHint="Pour taper votre destination si la voix ne fonctionne pas."
-            accessibilityState={{ expanded: writing }}
+            variant="quiet"
             onPress={onToggleWriting}
-            style={({ pressed }) => [styles.secondary, pressed && styles.secondaryPressed]}>
-            <Text style={styles.secondaryText}>{writing ? 'Fermer la saisie' : 'Écrire ma demande'}</Text>
-          </Pressable>
+          />
           {writing && (
             <>
               <TextInput
@@ -248,36 +271,30 @@ export default function PassengerHomeScreen() {
                 placeholderTextColor={colors.textSecondary}
                 style={styles.input}
               />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Envoyer ma demande"
-                onPress={onSendText}
-                style={({ pressed }) => [styles.primary, pressed && styles.primaryPressed]}>
-                <Text style={styles.primaryText}>Envoyer</Text>
-              </Pressable>
+              <BigButton label="Envoyer" accessibilityLabel="Envoyer ma demande" variant="primary" silentHaptic onPress={onSendText} />
             </>
           )}
-        </View>
+        </Reveal>
 
-        <View style={styles.block}>
-          <Text accessibilityRole="header" style={styles.sectionTitle}>
-            Destinations favorites
-          </Text>
+        <Reveal index={3} style={styles.block}>
+          <AppText variant="caption" accessibilityRole="header" style={styles.kicker}>
+            DESTINATIONS FAVORITES
+          </AppText>
           {FAVORITES.map((favorite) => (
-            <Pressable
+            <BigButton
               key={favorite.id}
-              accessibilityRole="button"
+              label={favorite.name}
+              detail={favorite.detail}
               accessibilityLabel={`${favorite.name}, ${favorite.detail}`}
               accessibilityHint={`Demande une course vers ${favorite.name}. Vous confirmerez avant toute commande.`}
               onPress={() => onFavorite(favorite)}
-              style={({ pressed }) => [styles.favorite, pressed && styles.secondaryPressed]}>
-              <Text style={styles.favoriteName}>{favorite.name}</Text>
-              <Text style={styles.favoriteDetail}>{favorite.detail}</Text>
-            </Pressable>
+            />
           ))}
-        </View>
+        </Reveal>
 
-        <Text style={styles.footer}>Dites « annuler » à tout moment</Text>
+        <AppText variant="caption" style={styles.footer}>
+          Dites « annuler » à tout moment
+        </AppText>
       </ScrollView>
     </SafeAreaView>
   );
@@ -286,69 +303,22 @@ export default function PassengerHomeScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   content: { flexGrow: 1, padding: spacing.lg, gap: spacing.lg },
-  title: { fontSize: fontSize.title, fontWeight: '800', color: colors.text },
-  status: { fontSize: fontSize.small, color: colors.textSecondary, marginTop: spacing.xs },
-  problem: { fontSize: fontSize.small, fontWeight: '700', color: colors.danger, marginTop: spacing.sm },
-
-  micZone: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: spacing.md },
-  mic: {
-    width: MIC_SIZE,
-    height: MIC_SIZE,
-    borderRadius: MIC_SIZE / 2,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 6,
-    borderColor: colors.text,
-  },
-  micPressed: { backgroundColor: colors.accentPressed, transform: [{ scale: 0.97 }] },
-  micRecording: { borderColor: colors.danger, borderWidth: 10 },
-  micText: { fontSize: fontSize.large, fontWeight: '800', color: colors.onAccent, textAlign: 'center' },
-
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.sm },
+  statusDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent },
+  problem: { fontFamily: fonts.textBold, fontSize: fontSize.small, color: colors.danger, marginTop: spacing.sm },
+  micZone: { flexGrow: 1, alignItems: 'center', justifyContent: 'center' },
   block: { gap: spacing.md },
-  sectionTitle: { fontSize: fontSize.body, fontWeight: '700', color: colors.text },
-  secondary: {
+  kicker: { fontFamily: fonts.textBold, letterSpacing: 1.5, color: colors.accent },
+  input: {
     minHeight: MIN_TOUCH,
-    borderRadius: 16,
+    borderRadius: radius.md,
     borderWidth: 2,
     borderColor: colors.accent,
     backgroundColor: colors.surface,
-    paddingHorizontal: spacing.lg,
-    justifyContent: 'center',
-  },
-  secondaryPressed: { backgroundColor: colors.surfacePressed },
-  secondaryText: { fontSize: fontSize.body, fontWeight: '700', color: colors.accent, textAlign: 'center' },
-  input: {
-    minHeight: MIN_TOUCH,
-    borderRadius: 16,
-    borderWidth: 2,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
     color: colors.text,
+    fontFamily: fonts.text,
     fontSize: fontSize.body,
     paddingHorizontal: spacing.lg,
   },
-  primary: {
-    minHeight: MIN_TOUCH,
-    borderRadius: 16,
-    backgroundColor: colors.accent,
-    justifyContent: 'center',
-  },
-  primaryPressed: { backgroundColor: colors.accentPressed },
-  primaryText: { fontSize: fontSize.large, fontWeight: '800', color: colors.onAccent, textAlign: 'center' },
-
-  favorite: {
-    minHeight: MIN_TOUCH + 8,
-    borderRadius: 16,
-    borderWidth: 2,
-    borderColor: colors.accent,
-    backgroundColor: colors.surface,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    justifyContent: 'center',
-  },
-  favoriteName: { fontSize: fontSize.large, fontWeight: '800', color: colors.accent },
-  favoriteDetail: { fontSize: fontSize.small, color: colors.text },
-
-  footer: { fontSize: fontSize.body, color: colors.textSecondary, textAlign: 'center', paddingVertical: spacing.sm },
+  footer: { textAlign: 'center', paddingVertical: spacing.sm, fontSize: fontSize.body },
 });

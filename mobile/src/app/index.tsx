@@ -4,12 +4,15 @@
  */
 
 import { router, type Href } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import * as haptics from '@/a11y/haptics';
+import { AppText } from '@/components/ui/AppText';
+import { PressableScale } from '@/components/ui/PressableScale';
+import { Reveal } from '@/components/ui/Reveal';
 import type { Role } from '@/protocol';
-import { colors, fontSize, spacing } from '@/theme';
+import { colors, fonts, fontSize, radius, spacing } from '@/theme';
 import { startRideSession } from '@/ws/sync';
 
 interface RoleOption {
@@ -55,25 +58,24 @@ export default function RoleChoiceScreen() {
 
   return (
     <SafeAreaView style={styles.screen}>
-      <Text style={styles.title} accessibilityRole="header">
-        Rafik
-      </Text>
-      <Text style={styles.subtitle}>Qui êtes-vous ?</Text>
+      <Reveal index={0} style={styles.header}>
+        <AppText style={styles.brand} accessibilityRole="header">
+          Rafik
+        </AppText>
+        <AppText variant="title">Qui êtes-vous ?</AppText>
+      </Reveal>
       <View style={styles.buttons}>
-        {OPTIONS.map((option) => (
-          <Pressable
-            key={option.role}
-            accessibilityRole="button"
-            accessibilityLabel={option.label}
-            accessibilityHint={option.hint}
-            onPress={() => choose(option)}
-            style={({ pressed }) => [
-              styles.button,
-              option.primary ? styles.primary : styles.secondary,
-              pressed && styles.pressed,
-            ]}>
-            <Text style={[styles.buttonText, option.primary && styles.primaryText]}>{option.label}</Text>
-          </Pressable>
+        {OPTIONS.map((option, i) => (
+          <Reveal key={option.role} index={i + 1} style={styles.flex}>
+            <PressableScale
+              accessibilityRole="button"
+              accessibilityLabel={option.label}
+              accessibilityHint={option.hint}
+              onPress={() => choose(option)}
+              style={[styles.button, option.primary ? styles.primary : styles.secondary]}>
+              <AppText style={[styles.buttonText, option.primary && styles.primaryText]}>{option.label}</AppText>
+            </PressableScale>
+          </Reveal>
         ))}
       </View>
     </SafeAreaView>
@@ -82,14 +84,14 @@ export default function RoleChoiceScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.lg, paddingBottom: spacing.lg },
-  title: { fontSize: fontSize.hero, fontWeight: '800', color: colors.accent, textAlign: 'center', marginTop: spacing.md },
-  subtitle: { fontSize: fontSize.large, color: colors.text, textAlign: 'center', marginBottom: spacing.md },
+  header: { marginTop: spacing.lg, marginBottom: spacing.lg, gap: spacing.xs },
+  brand: { fontFamily: fonts.display, fontSize: 64, letterSpacing: -2, lineHeight: 70, color: colors.accent },
   buttons: { flex: 1, gap: spacing.md },
+  flex: { flex: 1 },
   // Boutons qui se partagent l'écran : chacun fait bien plus que les 64 px minimum du CLAUDE.md.
-  button: { flex: 1, minHeight: 120, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
-  primary: { backgroundColor: colors.accent },
-  secondary: { backgroundColor: colors.surface, borderWidth: 3, borderColor: colors.accent },
-  pressed: { opacity: 0.8 },
-  buttonText: { fontSize: 36, fontWeight: '800', color: colors.text },
+  button: { flex: 1, minHeight: 120, borderRadius: radius.lg + 4, justifyContent: 'center', paddingHorizontal: spacing.lg },
+  primary: { backgroundColor: colors.accent, borderWidth: 3, borderColor: colors.text },
+  secondary: { backgroundColor: colors.surface, borderWidth: 2, borderColor: colors.accent },
+  buttonText: { fontFamily: fonts.display, fontSize: fontSize.hero, letterSpacing: -1, color: colors.text },
   primaryText: { color: colors.onAccent },
 });

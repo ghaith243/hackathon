@@ -9,6 +9,8 @@
 
 import { create } from 'zustand';
 
+import type { LatLon } from '@/geo';
+import type { LastMeter } from '@/pending-contract';
 import type { ConnectionStatus } from '@/ws/client';
 import type {
   AgentTrace,
@@ -21,6 +23,13 @@ import type {
   TrustedAlert,
   VehiclePosition,
 } from '@/protocol';
+
+/** États où le passager attend sa voiture (le guidage du dernier mètre a un sens). */
+export const WAITING_FOR_CAR: ReadonlySet<RideState> = new Set<RideState>([
+  'driver_assigned',
+  'driver_en_route',
+  'driver_arrived',
+]);
 
 const MAX_ALERTS = 50;
 const MAX_TRACES = 200;
@@ -50,6 +59,10 @@ export interface RideStore {
   /** Propositions auxquelles le passager a déjà répondu : un renvoi après reconnexion ne les rouvre pas. */
   answeredProposalIds: string[];
   guardianQuestion: PendingGuardianQuestion | null;
+  /** Dernier message du dernier mètre (contrat en attente, src/pending-contract.ts). */
+  lastMeter: LastMeter | null;
+  /** Point de prise en charge de la course acceptée (repli pour calculer la distance localement). */
+  acceptedPickup: LatLon | null;
   alerts: TrustedAlert[];
   traces: AgentTrace[];
 
@@ -69,6 +82,8 @@ export interface RideStore {
   clearProposal: (proposalId: string) => void;
   /** Le passager a dit oui ou non : la proposition est fermée et ne sera plus rouverte. */
   markProposalAnswered: (proposalId: string) => void;
+  applyLastMeter: (message: LastMeter) => void;
+  setAcceptedPickup: (pickup: LatLon) => void;
   addAlert: (message: TrustedAlert) => void;
   addTrace: (message: AgentTrace) => void;
 }
@@ -82,6 +97,8 @@ const emptyRide = {
   proposal: null,
   answeredProposalIds: [] as string[],
   guardianQuestion: null,
+  lastMeter: null as LastMeter | null,
+  acceptedPickup: null as LatLon | null,
   alerts: [],
   traces: [],
 } satisfies Partial<RideStore>;
@@ -116,12 +133,22 @@ export const useRideStore = create<RideStore>()((set) => ({
       stateUpdatedAt: Date.now(),
     })),
   applyRideState: (message) =>
-    set((s) => ({
-      rideState: message.state,
-      previousRideState: message.previous_state ?? s.rideState,
-      stateReason: message.reason ?? null,
-      stateUpdatedAt: Date.now(),
-    })),
+    set((s) => {
+      const waitingNow = WAITING_FOR_CAR.has(message.state);
+      const wasWaiting = s.rideState !== null && WAITING_FOR_CAR.has(s.rideState);
+      // Nouvelle attente (nouveau chauffeur) : l'ancienne position et l'ancien dernier mètre sont périmés,
+      // sinon une voiture restée au point de départ de la course précédente rouvrirait le guidage à « 2 m ».
+      const freshWait = waitingNow && !wasWaiting;
+      return {
+        // Plus d'attente de voiture (à bord, annulée…) : le dernier mètre de cette approche est périmé.
+        lastMeter: waitingNow && !freshWait ? s.lastMeter : null,
+        vehicle: freshWait ? null : s.vehicle,
+        rideState: message.state,
+        previousRideState: message.previous_state ?? s.rideState,
+        stateReason: message.reason ?? null,
+        stateUpdatedAt: Date.now(),
+      };
+    }),
   applyVehicle: (vehicle) => set({ vehicle }),
   applyProposal: (proposal) =>
     set((s) => (s.answeredProposalIds.includes(proposal.proposal_id) ? s : { proposal })),
@@ -133,6 +160,8 @@ export const useRideStore = create<RideStore>()((set) => ({
     set((s) => (s.guardianQuestion?.question_id === questionId ? { guardianQuestion: null } : s)),
   clearProposal: (proposalId) =>
     set((s) => (s.proposal?.proposal_id === proposalId ? { proposal: null } : s)),
+  applyLastMeter: (lastMeter) => set({ lastMeter }),
+  setAcceptedPickup: (acceptedPickup) => set({ acceptedPickup }),
   markProposalAnswered: (proposalId) =>
     set((s) => ({
       answeredProposalIds: appendCapped(s.answeredProposalIds, proposalId, 20),

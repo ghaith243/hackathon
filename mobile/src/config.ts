@@ -19,6 +19,13 @@ export const WS_PATH = '/ws';
 /** Course de démo partagée par les trois téléphones (passager, chauffeur, proche). */
 export const DEMO_COURSE_ID: string = process.env.EXPO_PUBLIC_COURSE_ID || 'course-demo-1';
 
+/**
+ * Numéro appelé par « Appeler le chauffeur » (dernier mètre), le téléphone de la personne qui joue le chauffeur
+ * en démo. Le contrat n'a pas encore d'appel intégré : on ouvre le composeur du téléphone (tel:).
+ * Vide : le bouton annonce que l'appel n'est pas disponible (jamais de silence).
+ */
+export const DRIVER_PHONE: string = (process.env.EXPO_PUBLIC_DRIVER_PHONE ?? '').replace(/[^\d+]/g, '');
+
 export type BackendUrlResult =
   | { ok: true; url: string; source: 'env' | 'expo_host' }
   | { ok: false; problem: string };

@@ -22,6 +22,7 @@ import {
   type IncomingMessage,
   type Join,
 } from '@/protocol';
+import { parsePendingMessage, type PendingServerMessage } from '@/pending-contract';
 
 /** Taille maximale d'un message, fixée par le contrat (shared/protocol.md). */
 const MAX_MESSAGE_BYTES = 2_500_000;
@@ -44,6 +45,7 @@ type MessageOfType<T extends IncomingMessage['type']> = Extract<IncomingMessage,
 type Handler<T extends IncomingMessage['type']> = (message: MessageOfType<T>) => void;
 type AnyHandler = (message: IncomingMessage) => void;
 type StatusHandler = (status: ConnectionStatus) => void;
+type PendingHandler = (message: PendingServerMessage) => void;
 
 class RideSocket {
   private ws: WebSocket | null = null;
@@ -57,6 +59,8 @@ class RideSocket {
 
   private readonly handlers = new Map<IncomingMessage['type'], Set<AnyHandler>>();
   private readonly statusHandlers = new Set<StatusHandler>();
+  /** Messages pas encore dans le contrat (src/pending-contract.ts) : canal séparé, protocol.ts intact. */
+  private readonly pendingHandlers = new Set<PendingHandler>();
 
   get status(): ConnectionStatus {
     return this._status;
@@ -110,6 +114,11 @@ class RideSocket {
   }
 
   /** S'abonne aux changements d'état de la connexion. */
+  onPending(handler: PendingHandler): () => void {
+    this.pendingHandlers.add(handler);
+    return () => this.pendingHandlers.delete(handler);
+  }
+
   onStatus(handler: StatusHandler): () => void {
     this.statusHandlers.add(handler);
     return () => this.statusHandlers.delete(handler);
@@ -134,6 +143,17 @@ class RideSocket {
       if (this.ws !== ws || typeof event.data !== 'string') return;
       const message = parseIncomingMessage(event.data);
       if (!message) {
+        const pending = parsePendingMessage(event.data);
+        if (pending) {
+          this.pendingHandlers.forEach((handler) => {
+            try {
+              handler(pending);
+            } catch (error) {
+              console.error(`[ws] abonné à ${pending.type} en échec`, error);
+            }
+          });
+          return;
+        }
         console.warn('[ws] message illisible ignoré');
         return;
       }

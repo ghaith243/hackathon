@@ -14,15 +14,18 @@
 
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { announce } from '@/a11y/announce';
 import * as haptics from '@/a11y/haptics';
+import { AppText } from '@/components/ui/AppText';
+import { BigButton } from '@/components/ui/BigButton';
+import { Reveal } from '@/components/ui/Reveal';
 import { minutesSpoken, priceDisplay, priceSpoken } from '@/format';
 import type { RideProposal } from '@/protocol';
 import { useRideStore } from '@/store/rideStore';
-import { colors, fontSize, MIN_TOUCH, spacing } from '@/theme';
+import { colors, fonts, fontSize, radius, spacing, surfaceRaised } from '@/theme';
 import { rideSocket } from '@/ws/client';
 
 const ASSISTANCE_LABEL = 'Assistance activée';
@@ -93,6 +96,7 @@ export default function ConfirmationScreen() {
       return;
     }
     if (accepted) {
+      useRideStore.getState().setAcceptedPickup(proposal.pickup);
       haptics.confirmation();
       announce('C’est noté, je commande.', { interrupt: true }); // court : l'état de la course suit vite
     } else {
@@ -114,124 +118,114 @@ export default function ConfirmationScreen() {
   };
 
   const destination = destinationOf(proposal);
-  const price = priceDisplay(proposal.price_millimes);
-  const eta = `${proposal.eta_min} min`;
+  const [dinars, millimes] = priceDisplay(proposal.price_millimes).replace(' DT', '').split(',');
 
   return (
     <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text accessibilityRole="header" style={styles.title}>
-          {expired ? 'Proposition expirée' : 'Confirmez votre course'}
-        </Text>
+        <Reveal index={0}>
+          <AppText variant="caption" style={styles.kicker}>
+            {expired ? 'PROPOSITION EXPIRÉE' : 'CONFIRMEZ VOTRE COURSE'}
+          </AppText>
+          <AppText variant="hero" accessibilityRole="header">
+            {destination}
+          </AppText>
+        </Reveal>
 
-        <View style={styles.card}>
-          <Row label="Destination" value={destination} spoken={`Destination : ${destination}`} big />
-          <Row label="Prix" value={price} spoken={`Prix : ${priceSpoken(proposal.price_millimes)}`} />
-          <Row
+        <Reveal index={1}>
+          <View
+            accessible
+            accessibilityLabel={`Prix : ${priceSpoken(proposal.price_millimes)}`}
+            style={styles.priceRow}>
+            <AppText variant="number">{dinars}</AppText>
+            <AppText style={styles.priceDecimals}>,{millimes} DT</AppText>
+          </View>
+        </Reveal>
+
+        <Reveal index={2} style={styles.facts}>
+          <Fact
             label="Chauffeur dans"
-            value={eta}
+            value={`${proposal.eta_min} min`}
             spoken={`Un chauffeur arrive dans ${minutesSpoken(proposal.eta_min)}`}
           />
-          <Row label="Assistance" value="Activée" spoken={ASSISTANCE_LABEL} accent />
-        </View>
+          <Fact label="Assistance" value="Activée" spoken={ASSISTANCE_LABEL} accent />
+        </Reveal>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Réécouter la proposition"
-          onPress={onRepeat}
-          style={({ pressed }) => [styles.secondary, pressed && styles.secondaryPressed]}>
-          <Text style={styles.secondaryText}>Réécouter</Text>
-        </Pressable>
+        <Reveal index={3}>
+          <BigButton
+            label="Réécouter"
+            accessibilityLabel="Réécouter la proposition"
+            variant="quiet"
+            silentHaptic
+            onPress={onRepeat}
+          />
+        </Reveal>
+      </ScrollView>
 
-        <View style={styles.spacer} />
-
+      <View style={styles.actions}>
         {expired ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Refaire ma demande"
+          <BigButton
+            label="Refaire ma demande"
             accessibilityHint="Retour au bouton pour parler. Rien n’a été commandé."
+            variant="primary"
+            size="large"
+            silentHaptic
             onPress={onRetry}
-            style={({ pressed }) => [styles.primary, pressed && styles.primaryPressed]}>
-            <Text style={styles.primaryText}>Refaire ma demande</Text>
-          </Pressable>
+          />
         ) : (
           <>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Modifier"
+            <BigButton
+              label="Modifier"
               accessibilityHint="Ne commande rien et revient au bouton pour parler."
+              silentHaptic
               onPress={() => answer(false)}
-              style={({ pressed }) => [styles.secondary, pressed && styles.secondaryPressed]}>
-              <Text style={styles.secondaryText}>Modifier</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Oui, je commande"
+            />
+            <BigButton
+              label="Oui, je commande"
               accessibilityHint={`Commande la course vers ${destination} pour ${priceSpoken(proposal.price_millimes)}.`}
+              variant="primary"
+              size="large"
+              silentHaptic
               onPress={() => answer(true)}
-              style={({ pressed }) => [styles.primary, pressed && styles.primaryPressed]}>
-              <Text style={styles.primaryText}>Oui, je commande</Text>
-            </Pressable>
+            />
           </>
         )}
-      </ScrollView>
+      </View>
     </SafeAreaView>
   );
 }
 
-/** Une ligne d'information, lue d'un bloc par le lecteur d'écran (« Prix : 14 dinars 500 »). */
-function Row(props: { label: string; value: string; spoken: string; big?: boolean; accent?: boolean }) {
+/** Une information, lue d'un bloc par le lecteur d'écran (« Un chauffeur arrive dans 4 minutes »). */
+function Fact(props: { label: string; value: string; spoken: string; accent?: boolean }) {
   return (
-    <View accessible accessibilityLabel={props.spoken} style={styles.row}>
-      <Text style={styles.rowLabel}>{props.label}</Text>
-      <Text style={[styles.rowValue, props.big && styles.rowValueBig, props.accent && styles.rowValueAccent]}>
-        {props.value}
-      </Text>
+    <View accessible accessibilityLabel={props.spoken} style={styles.fact}>
+      <AppText variant="caption">{props.label}</AppText>
+      <AppText style={[styles.factValue, props.accent && styles.factAccent]}>{props.value}</AppText>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { flexGrow: 1, padding: spacing.lg, gap: spacing.md },
-  title: { fontSize: fontSize.title, fontWeight: '800', color: colors.text },
-
-  card: {
-    borderRadius: 20,
-    borderWidth: 2,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    padding: spacing.lg,
+  content: { padding: spacing.lg, gap: spacing.lg },
+  kicker: { fontFamily: fonts.textBold, letterSpacing: 1.5, color: colors.accent, marginBottom: spacing.xs },
+  priceRow: { flexDirection: 'row', alignItems: 'flex-end' },
+  priceDecimals: {
+    fontFamily: fonts.display,
+    fontSize: fontSize.title,
+    color: colors.accent,
+    marginBottom: spacing.md,
+    marginLeft: spacing.xs,
+  },
+  facts: { flexDirection: 'row', gap: spacing.md },
+  fact: { flex: 1, backgroundColor: surfaceRaised, borderRadius: radius.lg, padding: spacing.md, gap: spacing.xs },
+  factValue: { fontFamily: fonts.display, fontSize: fontSize.title, letterSpacing: -0.5, color: colors.text },
+  factAccent: { color: colors.success },
+  actions: {
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
     gap: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
   },
-  row: { gap: spacing.xs },
-  rowLabel: { fontSize: fontSize.small, color: colors.textSecondary },
-  rowValue: { fontSize: fontSize.large, fontWeight: '800', color: colors.text },
-  rowValueBig: { fontSize: fontSize.title, color: colors.accent },
-  rowValueAccent: { color: colors.success },
-
-  spacer: { flexGrow: 1 },
-
-  secondary: {
-    minHeight: MIN_TOUCH,
-    borderRadius: 16,
-    borderWidth: 2,
-    borderColor: colors.accent,
-    backgroundColor: colors.surface,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
-  },
-  secondaryPressed: { backgroundColor: colors.surfacePressed },
-  secondaryText: { fontSize: fontSize.body, fontWeight: '700', color: colors.accent, textAlign: 'center' },
-  primary: {
-    minHeight: MIN_TOUCH + 32,
-    borderRadius: 20,
-    backgroundColor: colors.accent,
-    borderWidth: 4,
-    borderColor: colors.text,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
-  },
-  primaryPressed: { backgroundColor: colors.accentPressed },
-  primaryText: { fontSize: fontSize.hero, fontWeight: '800', color: colors.onAccent, textAlign: 'center' },
 });
