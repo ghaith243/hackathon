@@ -29,7 +29,9 @@ from .core.events import (
 )
 from .core.escalation import Link
 from .core.ride import RideRegistry, UnknownRide
+from .core.pg_store import open_store
 from .core.rooms import Connection, RoomManager
+from .core.store import Store
 from .core.sharing import ShareMode, ShareSettings as ShareState, SharingPolicy
 from .geo.approach import ApproachTracker
 from .geo.demo import DemoController, DemoOptions, DemoScenario
@@ -385,6 +387,7 @@ def create_app(
     shock_threshold_g: float | None = None,
     safety: bool = True,
     settings: SafetySettings | None = None,
+    store: Store | None = None,
 ) -> FastAPI:
     """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn.
 
@@ -392,6 +395,8 @@ def create_app(
     `safety` : démarre le superviseur de sûreté (bus → matrice → question au passager, alerte au proche).
     `settings` : réglages de sûreté (par défaut `config/safety.json`, cf. safety/config.py). `shock_threshold_g`,
     s'il est donné, prime sur le fichier (les tests s'en servent).
+    `store` : persistance (PostgreSQL via `open_store()` pour l'application réelle). Par défaut AUCUNE : les tests et
+    les usages simples restent en mémoire et ne touchent jamais une base par accident.
     """
     settings = settings if settings is not None else load_settings()
     if shock_threshold_g is None:
@@ -400,7 +405,8 @@ def create_app(
     # Une seule instance du bus, partagée par toute l'application (app.state.bus) : les services s'y
     # abonnent (orchestrateur, agents) et y publient. Le registre des courses y publie chaque changement d'état.
     bus = bus if bus is not None else EventBus()
-    rides = RideRegistry(rooms, publish=bus.publish)
+    rides = RideRegistry(rooms, publish=bus.publish, store=store)
+    rides.restore()  # courses d'avant un redémarrage (sans effet si aucun `Store`)
     ctx = AppContext(rooms=rooms, bus=bus, rides=rides, shock_threshold_g=shock_threshold_g)
     ctx.approach = ApproachTracker(rides, bus.publish, settings.approach)
     ctx.guard = EmergencyGuard(settings.help_keywords, shock_threshold_g=shock_threshold_g)
@@ -428,10 +434,13 @@ def create_app(
             await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
         if ctx.safety is not None:
             await ctx.safety.shutdown()
+        if store is not None:
+            store.flush()  # les dernières écritures partent avant l'arrêt
+            store.close()
 
     app = FastAPI(title="Rafik backend", lifespan=lifespan)
     app.state.rooms, app.state.bus, app.state.rides, app.state.demos = rooms, bus, rides, ctx.demos
-    app.state.safety = ctx.safety
+    app.state.safety, app.state.store = ctx.safety, store
     app.state.sharing, app.state.operator, app.state.platform = ctx.sharing, ctx.operator, ctx.platform
     app.state.live_geo, app.state.settings = ctx.live_geo, settings
 
@@ -479,4 +488,4 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(store=open_store())  # RAFIK_DATABASE_URL absent : aucune persistance, tout en mémoire

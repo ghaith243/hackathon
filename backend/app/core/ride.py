@@ -24,6 +24,7 @@ from ..protocol import Place, RideState
 from ..protocol import RideStateChanged as RideStateMessage
 from .events import RideStateChangedEvent  # défini dans events.py, réexporté ici
 from .rooms import RoomManager
+from .store import NullStore, RideEventRecord, RideRecord, Store
 
 logger = logging.getLogger("rafik.ride")
 
@@ -224,12 +225,85 @@ async def _publish_nowhere(event: RideStateChangedEvent) -> None:
 
 
 class RideRegistry:
-    """Registre des courses en mémoire (pas de base de données) + effets des changements d'état."""
+    """Registre des courses + effets des changements d'état.
 
-    def __init__(self, rooms: RoomManager, publish: Publisher | None = None) -> None:
+    Les courses vivent en mémoire (c'est là que la boucle asyncio les lit). Chaque création, transition ou remise à
+    zéro est AUSSI écrite dans le `Store` (écriture asynchrone, jamais bloquante) ; `restore()` les recharge au
+    démarrage. Sans `Store` (défaut), le comportement est celui d'avant : tout est perdu au redémarrage."""
+
+    def __init__(self, rooms: RoomManager, publish: Publisher | None = None, store: Store | None = None) -> None:
         self._rooms = rooms
         self._publish = publish or _publish_nowhere
+        self._store: Store = store if store is not None else NullStore()
         self._rides: dict[str, Ride] = {}
+
+    # ------------------------------------------------------------------ persistance
+
+    @staticmethod
+    def _record(ride: Ride) -> RideRecord:
+        return RideRecord(
+            ride_id=ride.ride_id,
+            passenger_id=ride.passenger_id,
+            state=ride.state.value,
+            driver_id=ride.driver_id,
+            destination=ride.destination.model_dump(exclude_none=True),
+            pickup=None if ride.pickup is None else ride.pickup.model_dump(exclude_none=True),
+            price_millimes=ride.price_millimes,
+            planned_route=[[lat, lon] for lat, lon in ride.planned_route],
+            alternative_routes=[[[lat, lon] for lat, lon in alt] for alt in ride.alternative_routes],
+            distance_km=ride.distance_km,
+            duration_min=ride.duration_min,
+        )
+
+    def _persist(self, ride: Ride, *, reason: str | None = None, event_at: datetime | None = None) -> None:
+        """Écrit la course (et, si `event_at`, une ligne d'historique). Ne lève jamais : la base n'est pas critique."""
+        try:
+            self._store.save_ride(self._record(ride))
+            if event_at is not None:
+                self._store.append_ride_event(
+                    RideEventRecord(ride.ride_id, ride.state.value, reason, ride.driver_id, event_at)
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception("persistance de la course en échec (ride=%s)", ride.ride_id)
+
+    def restore(self) -> int:
+        """Recharge les courses du `Store` au démarrage. Retourne le nombre de courses restaurées.
+
+        Une course déjà présente en mémoire n'est jamais écrasée. La base injoignable ne bloque pas le démarrage :
+        l'erreur est journalisée et le registre reste vide. Les salles, questions et alertes en cours ne sont pas
+        restaurées (elles sont liées à des téléphones connectés) ; le `joined` d'un client qui se reconnecte
+        porte l'état restauré de la course."""
+        try:
+            records = self._store.load_rides()
+        except Exception as exc:  # noqa: BLE001
+            logger.error("restauration des courses impossible (%s) : registre vide", type(exc).__name__)
+            return 0
+        restored = 0
+        for rec in records:
+            if rec.ride_id in self._rides:
+                continue
+            try:
+                ride = Ride(
+                    ride_id=rec.ride_id,
+                    passenger_id=rec.passenger_id,
+                    destination=Place.model_validate(rec.destination),
+                    price_millimes=rec.price_millimes,
+                    planned_route=[(lat, lon) for lat, lon in rec.planned_route],
+                    driver_id=rec.driver_id,
+                    pickup=None if rec.pickup is None else Place.model_validate(rec.pickup),
+                    alternative_routes=[[(lat, lon) for lat, lon in alt] for alt in rec.alternative_routes],
+                    distance_km=rec.distance_km,
+                    duration_min=rec.duration_min,
+                )
+                ride._state = _STATES[RideState(rec.state)]  # sans `on_enter` : l'état est rétabli, pas rejoué
+            except Exception:  # noqa: BLE001 — une ligne illisible n'empêche pas de restaurer les autres
+                logger.exception("course illisible ignorée (ride=%s)", rec.ride_id)
+                continue
+            self._rides[rec.ride_id] = ride
+            restored += 1
+        if restored:
+            logger.info("%d course(s) restaurée(s) depuis la base", restored)
+        return restored
 
     # ------------------------------------------------------------------ registre
 
@@ -260,6 +334,7 @@ class RideRegistry:
             duration_min=duration_min,
         )
         self._rides[ride_id] = ride
+        self._persist(ride)
         return ride
 
     def get(self, ride_id: str) -> Ride:
@@ -305,6 +380,7 @@ class RideRegistry:
             )
             fresh.last_change = message
             self._rides[ride_id] = fresh
+            self._persist(fresh, reason=reason, event_at=at)
             self._rooms.forget(ride_id)  # plus d'alerte, de question ni de position d'avant la remise à zéro
             logger.info("ride=%s remise à zéro (%s -> requested)", ride_id, previous.value)
             try:
@@ -343,6 +419,7 @@ class RideRegistry:
             )
             previous = ride.change_state(target, driver_id)
             ride.last_change = message  # synchrone avec le changement d'état : un join ne voit jamais un état périmé
+            self._persist(ride, reason=reason, event_at=at)
             if target in _TERMINAL_STATES:
                 self._rooms.end_of_ride(ride_id)
             event = RideStateChangedEvent(ride_id=ride_id, previous=previous, new=target, reason=reason, at=at)
