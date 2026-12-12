@@ -29,6 +29,7 @@ from .core.events import (
 )
 from .core.escalation import Link
 from .core.ride import RideRegistry, UnknownRide
+from .core.envfile import load_env_file
 from .core.pg_store import open_store
 from .core.rooms import Connection, RoomManager
 from .core.store import Store
@@ -509,4 +510,19 @@ def create_app(
     return app
 
 
-app = create_app(store=open_store())  # RAFIK_DATABASE_URL absent : aucune persistance, tout en mémoire
+_app: FastAPI | None = None
+
+
+def __getattr__(name: str):
+    """`app` (pour `uvicorn app.main:app`) est construite à la PREMIÈRE lecture, pas à l'import du module.
+
+    Ainsi les tests qui importent `create_app` ne lisent jamais `.env` et ne se connectent jamais à la base. Ici on lit
+    `backend/.env` (sans écraser les variables déjà définies : `--env-file` ou le shell gagnent), puis on ouvre la base :
+    `RAFIK_DATABASE_URL` absent = aucune persistance, tout en mémoire."""
+    global _app
+    if name == "app":
+        if _app is None:
+            load_env_file()
+            _app = create_app(store=open_store())
+        return _app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
