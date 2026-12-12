@@ -248,11 +248,12 @@ def test_a_failing_write_never_kills_the_writer(pg_store):
 def test_a_full_queue_drops_new_writes_instead_of_blocking(pg_store):
     import threading
 
-    gate = threading.Event()
+    gate, started = threading.Event(), threading.Event()
     small = PostgresStore(TEST_URL, queue_max=1, retry_delay_s=0.01)
     try:
-        small._submit(lambda _c: gate.wait(5))  # bloque le fil d'écriture
-        small._submit(lambda _c: None)  # remplit la file
+        small._submit(lambda _c: (started.set(), gate.wait(5)))  # bloque le fil d'écriture
+        assert started.wait(5)  # le fil a PRIS la tâche : la file est vide, sans cela le test dépend de l'ordonnancement
+        small._submit(lambda _c: None)  # remplit la file (taille 1)
         small.save_ride(ride("r9"))  # file pleine : abandonnée, sans attendre
         assert small.dropped_writes == 1
     finally:
