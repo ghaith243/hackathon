@@ -29,8 +29,8 @@ Endpoint : `ws://<hôte>:8000/ws`
 "passenger" | "driver" | "trusted_contact"
 
 // RideState (machine à états de la course, pilotée par le backend)
-"requested" | "proposed" | "confirmed" | "driver_en_route" | "arrived_pickup"
-| "in_progress" | "completed" | "incident" | "cancelled"
+"requested" | "driver_assigned" | "driver_en_route" | "driver_arrived" | "picked_up"
+| "in_progress" | "arrived" | "cancelled" | "replacement_pending"
 
 // Place
 { "lat": 36.8065, "lon": 10.1815, "label": "Avenue Habib Bourguiba" }   // label optionnel
@@ -55,6 +55,7 @@ Endpoint : `ws://<hôte>:8000/ws`
 | `position`, `impact_hint` | ✅ | ✅ | ❌ |
 | `ride_confirm`, `passenger_answer` | ✅ | ❌ | ❌ |
 | `driver_declaration` | ❌ | ✅ | ❌ |
+| `demo_trigger` | ✅ | ✅ | ✅ |
 
 ---
 
@@ -153,6 +154,27 @@ Une réponse **parlée** passe par `user_request` avec `reply_to`.
 {"type": "passenger_answer", "question_id": "q-17", "choice_id": "ok"}
 ```
 
+### `demo_trigger` — déclencher un scénario de démo
+
+Commande pour l'écran de démo : elle s'applique à la course de la connexion et **n'est jamais relayée** à la salle
+(les autres clients ne voient que les conséquences). Équivalent HTTP : `POST /demo/{ride_id}/{scenario}`.
+Si la démo est désactivée côté serveur, la réponse est `error` `forbidden`.
+
+| Champ | Type | |
+|---|---|---|
+| `scenario` | `"deviation"` \| `"breakdown"` \| `"shock"` \| `"reset"` | voir ci-dessous |
+
+- `deviation` : le véhicule bascule sur un trajet qui s'écarte de l'itinéraire puis de la destination.
+- `breakdown` : le véhicule s'arrête et une `driver_declaration` de type `breakdown` est émise (côté chauffeur).
+- `shock` : un `impact_hint` fort est émis (côté passager) et le véhicule s'arrête.
+- `reset` : la course revient à son début (nouvelle course à `requested`, rejeu depuis le premier point).
+
+Un scénario déjà actif n'est pas rejoué (utiliser `reset`). Un premier déclencheur sur une course sans démo la démarre.
+
+```json
+{"type": "demo_trigger", "scenario": "deviation"}
+```
+
 ---
 
 ## 3. Backend → mobile
@@ -190,11 +212,27 @@ Une réponse **parlée** passe par `user_request` avec `reply_to`.
 |---|---|---|
 | `state` | `RideState` | nouvel état |
 | `previous_state` | `RideState` | optionnel |
-| `reason` | chaîne ≤ 200 | optionnel, code court (ex. `impact_detected`) |
+| `reason` | chaîne ≤ 200 | optionnel, code court (ex. `driver_breakdown`) |
 | `ts` | horodatage | |
 
 ```json
-{"type": "ride_state", "state": "incident", "previous_state": "in_progress", "reason": "impact_detected", "ts": "2026-12-13T09:52:32Z"}
+{"type": "ride_state", "state": "replacement_pending", "previous_state": "in_progress", "reason": "driver_breakdown", "ts": "2026-12-13T09:52:32Z"}
+```
+
+### `vehicle_position` — position du véhicule
+
+Émise **par le serveur** (rejeu GPS de démo ; plus tard, position GPS filtrée). À ne pas confondre avec `position`,
+qui est un fait envoyé par un téléphone. Un client qui envoie `vehicle_position` reçoit `error` `invalid_message`.
+
+| Champ | Type | |
+|---|---|---|
+| `lat`, `lon` | nombres | |
+| `speed_mps` | nombre ≥ 0 | optionnel, mètres par seconde |
+| `heading_deg` | nombre [0, 360) | optionnel, cap (0 = nord) |
+| `ts` | horodatage | instant de l'émission |
+
+```json
+{"type": "vehicle_position", "lat": 36.80712, "lon": 10.18241, "speed_mps": 10.0, "heading_deg": 62.5, "ts": "2026-12-13T09:41:07Z"}
 ```
 
 ### `guardian_question` — question du gardien de trajet au passager

@@ -40,14 +40,14 @@ class Role(StrEnum):
 
 class RideState(StrEnum):
     REQUESTED = "requested"
-    PROPOSED = "proposed"
-    CONFIRMED = "confirmed"
+    DRIVER_ASSIGNED = "driver_assigned"
     DRIVER_EN_ROUTE = "driver_en_route"
-    ARRIVED_PICKUP = "arrived_pickup"
+    DRIVER_ARRIVED = "driver_arrived"
+    PICKED_UP = "picked_up"
     IN_PROGRESS = "in_progress"
-    COMPLETED = "completed"
-    INCIDENT = "incident"
+    ARRIVED = "arrived"
     CANCELLED = "cancelled"
+    REPLACEMENT_PENDING = "replacement_pending"
 
 
 class _Strict(BaseModel):
@@ -145,6 +145,13 @@ class PassengerAnswer(_ClientMsg):
         return self
 
 
+class DemoTrigger(_ClientMsg):
+    """Commande de démo : rejoue un scénario sur la course de la connexion. Jamais relayée à la salle."""
+
+    type: Literal["demo_trigger"] = "demo_trigger"
+    scenario: Literal["deviation", "breakdown", "shock", "reset"]
+
+
 AnyClientMessage = Union[
     Join,
     Position,
@@ -153,6 +160,7 @@ AnyClientMessage = Union[
     DriverDeclaration,
     ImpactHint,
     PassengerAnswer,
+    DemoTrigger,
 ]
 ClientMessage = Annotated[AnyClientMessage, Field(discriminator="type")]
 
@@ -184,6 +192,17 @@ class RideStateChanged(_Strict):
     state: RideState
     previous_state: RideState | None = None
     reason: Annotated[str, Field(max_length=200)] | None = None
+    ts: AwareDatetime
+
+
+class VehiclePosition(_Strict):
+    """Position du véhicule émise par le serveur (rejeu GPS de démo, plus tard GPS filtré)."""
+
+    type: Literal["vehicle_position"] = "vehicle_position"
+    lat: Lat
+    lon: Lon
+    speed_mps: Annotated[float, Field(ge=0)] | None = None
+    heading_deg: Annotated[float, Field(ge=0, lt=360)] | None = None
     ts: AwareDatetime
 
 
@@ -239,6 +258,7 @@ ServerMessage = Annotated[
         Joined,
         RideProposal,
         RideStateChanged,
+        VehiclePosition,
         GuardianQuestion,
         TrustedAlert,
         AgentTrace,
@@ -260,6 +280,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[Role]] = {
     "ride_confirm": frozenset({Role.PASSENGER}),
     "passenger_answer": frozenset({Role.PASSENGER}),
     "driver_declaration": frozenset({Role.DRIVER}),
+    "demo_trigger": _ALL,  # l'écran de démo peut être tenu par n'importe quel rôle
 }
 
 # --------------------------------------------------------------------------- #

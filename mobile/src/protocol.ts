@@ -18,14 +18,14 @@ export type Role = 'passenger' | 'driver' | 'trusted_contact';
 
 export type RideState =
   | 'requested'
-  | 'proposed'
-  | 'confirmed'
+  | 'driver_assigned'
   | 'driver_en_route'
-  | 'arrived_pickup'
+  | 'driver_arrived'
+  | 'picked_up'
   | 'in_progress'
-  | 'completed'
-  | 'incident'
-  | 'cancelled';
+  | 'arrived'
+  | 'cancelled'
+  | 'replacement_pending';
 
 /** Horodatage ISO 8601 UTC avec fuseau, ex. "2026-12-13T09:41:07Z" (Date.toISOString()). */
 export type IsoDateTime = string;
@@ -111,6 +111,14 @@ export interface PassengerAnswer extends ClientBase {
   text?: string;
 }
 
+export type DemoScenario = 'deviation' | 'breakdown' | 'shock' | 'reset';
+
+/** Commande de démo, appliquée à la course de la connexion. Jamais relayée aux autres clients. */
+export interface DemoTrigger extends ClientBase {
+  type: 'demo_trigger';
+  scenario: DemoScenario;
+}
+
 export type ClientMessage =
   | Join
   | Position
@@ -118,7 +126,8 @@ export type ClientMessage =
   | RideConfirm
   | DriverDeclaration
   | ImpactHint
-  | PassengerAnswer;
+  | PassengerAnswer
+  | DemoTrigger;
 
 // ---------------------------------------------------------------------------
 // Backend -> mobile
@@ -149,6 +158,18 @@ export interface RideStateChanged {
   state: RideState;
   previous_state?: RideState;
   reason?: string;
+  ts: IsoDateTime;
+}
+
+/** Position du véhicule émise par le serveur (rejeu GPS de démo). Distincte de `Position` (fait envoyé par un téléphone). */
+export interface VehiclePosition {
+  type: 'vehicle_position';
+  lat: number;
+  lon: number;
+  /** Mètres par seconde. */
+  speed_mps?: number;
+  /** Cap en degrés [0, 360), 0 = nord. */
+  heading_deg?: number;
   ts: IsoDateTime;
 }
 
@@ -217,6 +238,7 @@ export type ServerMessage =
   | Joined
   | RideProposal
   | RideStateChanged
+  | VehiclePosition
   | GuardianQuestion
   | TrustedAlert
   | AgentTrace
@@ -243,6 +265,7 @@ const INCOMING_TYPES: ReadonlySet<string> = new Set<IncomingMessage['type']>([
   'joined',
   'ride_proposal',
   'ride_state',
+  'vehicle_position',
   'guardian_question',
   'trusted_alert',
   'agent_trace',
