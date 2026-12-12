@@ -118,6 +118,13 @@ class RoomManager:
             alerts.append(message.model_copy(deep=True))
             del alerts[: -self._max_open_alerts]  # plafond : on garde les plus récentes
 
+    def last_position(self, ride_id: str) -> VehiclePosition | None:
+        """Dernière position du véhicule émise pour cette course (copie), ou None."""
+        memory = self._memory.get(ride_id)
+        if memory is None or memory.position is None:
+            return None
+        return memory.position.model_copy(deep=True)
+
     def answer_question(self, ride_id: str, question_id: str) -> bool:
         """Le passager a répondu : la question n'est plus à rejouer. Une réponse à une ANCIENNE question
         (autre `question_id`) ne ferme pas la question courante. Retourne True si une question a été fermée."""
@@ -208,6 +215,13 @@ class RoomManager:
         self._remember(ride_id, message)
         targets = [c for c in self.connections(ride_id, role) if c is not exclude]
         return await self._deliver(targets, dump(message))
+
+    async def send_to_passenger(self, ride_id: str, message: BaseModel) -> int:
+        """Envoie au PASSAGER seul (ni chauffeur ni proche). Alias de `send_to_role(..., Role.PASSENGER, ...)`.
+
+        Retourne le nombre de livraisons (0 si le passager est hors ligne : une `guardian_question` est alors
+        gardée en mémoire et rejouée à sa reconnexion, cf. reprise A-10)."""
+        return await self.send_to_role(ride_id, Role.PASSENGER, message)
 
     async def _deliver(self, targets: list[Connection], text: str) -> int:
         """Le message est sérialisé une fois par l'appelant, puis envoyé à tous en parallèle.

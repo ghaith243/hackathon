@@ -107,6 +107,18 @@ class PassengerAnsweredEvent(Event):
 
 
 @dataclass(frozen=True, kw_only=True)
+class DriverApproachingEvent(Event):
+    """Le chauffeur est tout près du point de prise en charge : déclenche le « dernier mètre ».
+
+    Publié UNE fois par approche (le service géo ré-arme l'événement si le chauffeur s'éloigne puis revient)."""
+
+    type: ClassVar[str] = "driver_approaching"
+    lat: float
+    lon: float
+    distance_m: float  # distance restante jusqu'au point de prise en charge
+
+
+@dataclass(frozen=True, kw_only=True)
 class DistressReceivedEvent(Event):
     """Alerte silencieuse du passager."""
 
@@ -124,6 +136,7 @@ ALL_EVENT_TYPES: tuple[type[Event], ...] = (
     DriverDeclaredEvent,
     PassengerAnsweredEvent,
     DistressReceivedEvent,
+    DriverApproachingEvent,
 )
 
 # --------------------------------------------------------------------------- #
@@ -183,6 +196,9 @@ class EventBus:
         Utile pour les tests et l'arrêt propre de l'application."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # `gather` d'une tâche DÉJÀ terminée ne rend pas la main à la boucle : sans ce `sleep(0)`, le callback qui
+            # retire la tâche de `_tasks` n'a jamais son tour et cette boucle tourne à vide (bogue vu en Python 3.13).
+            await asyncio.sleep(0)
 
     @staticmethod
     async def _run(callback: Callable[[Any], Awaitable[None]], event: Event) -> None:
