@@ -22,6 +22,7 @@ from typing import ClassVar
 
 from ..protocol import Place, RideState
 from ..protocol import RideStateChanged as RideStateMessage
+from .events import RideStateChangedEvent  # défini dans events.py, réexporté ici
 from .rooms import RoomManager
 
 logger = logging.getLogger("rafik.ride")
@@ -199,27 +200,15 @@ class Ride:
 
 
 # --------------------------------------------------------------------------- #
-# Événement et registre
+# Registre des courses
 # --------------------------------------------------------------------------- #
-
-
-@dataclass(frozen=True)
-class RideStateChangedEvent:
-    """Événement `ride_state_changed`, destiné au bus d'événements (A-04)."""
-
-    type: ClassVar[str] = "ride_state_changed"
-    ride_id: str
-    previous: RideState
-    new: RideState
-    reason: str | None
-    at: datetime
 
 
 Publisher = Callable[[RideStateChangedEvent], Awaitable[None]]
 
 
 async def _publish_nowhere(event: RideStateChangedEvent) -> None:
-    """Point d'accroche par défaut. En A-04, on passera `bus.publish` à la place."""
+    """Point d'accroche par défaut : personne n'écoute. `create_app` y branche `bus.publish`."""
 
 
 class RideRegistry:
@@ -287,7 +276,7 @@ class RideRegistry:
                 state=target, previous_state=ride.state, reason=reason, ts=at
             )
             previous = ride.change_state(target, driver_id)
-            event = RideStateChangedEvent(ride_id, previous, target, reason, at)
+            event = RideStateChangedEvent(ride_id=ride_id, previous=previous, new=target, reason=reason, at=at)
             logger.info("ride=%s %s -> %s", ride_id, previous.value, target.value)
 
             try:

@@ -15,6 +15,8 @@ from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
+from .core.events import EventBus
+from .core.ride import RideRegistry
 from .core.rooms import Connection, RoomManager
 from .protocol import (
     MAX_MESSAGE_BYTES,
@@ -146,10 +148,14 @@ async def serve_connection(ws: WebSocket, rooms: RoomManager) -> None:
         rooms.leave(conn)
 
 
-def create_app(rooms: RoomManager | None = None) -> FastAPI:
-    """Fabrique : chaque test peut avoir son application et ses salles. `app` ci-dessous sert à uvicorn."""
+def create_app(rooms: RoomManager | None = None, bus: EventBus | None = None) -> FastAPI:
+    """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn."""
     app = FastAPI(title="Rafik backend")
     app.state.rooms = rooms if rooms is not None else RoomManager()
+    # Une seule instance du bus, partagée par toute l'application (app.state.bus) : les services s'y
+    # abonnent (orchestrateur, agents) et y publient. Le registre des courses y publie chaque changement d'état.
+    app.state.bus = bus if bus is not None else EventBus()
+    app.state.rides = RideRegistry(app.state.rooms, publish=app.state.bus.publish)
 
     # CORS ouvert pour le hackathon. `*` interdit les credentials, donc allow_credentials reste False.
     # (CORS concerne le navigateur — aperçu web, upload de voix ; pas les WebSockets natives des téléphones.)
