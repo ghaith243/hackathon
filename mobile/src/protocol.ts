@@ -18,14 +18,14 @@ export type Role = 'passenger' | 'driver' | 'trusted_contact';
 
 export type RideState =
   | 'requested'
-  | 'proposed'
-  | 'confirmed'
+  | 'driver_assigned'
   | 'driver_en_route'
-  | 'arrived_pickup'
+  | 'driver_arrived'
+  | 'picked_up'
   | 'in_progress'
-  | 'completed'
-  | 'incident'
-  | 'cancelled';
+  | 'arrived'
+  | 'cancelled'
+  | 'replacement_pending';
 
 /** Horodatage ISO 8601 UTC avec fuseau, ex. "2026-12-13T09:41:07Z" (Date.toISOString()). */
 export type IsoDateTime = string;

@@ -29,8 +29,8 @@ Endpoint : `ws://<hôte>:8000/ws`
 "passenger" | "driver" | "trusted_contact"
 
 // RideState (machine à états de la course, pilotée par le backend)
-"requested" | "proposed" | "confirmed" | "driver_en_route" | "arrived_pickup"
-| "in_progress" | "completed" | "incident" | "cancelled"
+"requested" | "driver_assigned" | "driver_en_route" | "driver_arrived" | "picked_up"
+| "in_progress" | "arrived" | "cancelled" | "replacement_pending"
 
 // Place
 { "lat": 36.8065, "lon": 10.1815, "label": "Avenue Habib Bourguiba" }   // label optionnel
@@ -190,11 +190,11 @@ Une réponse **parlée** passe par `user_request` avec `reply_to`.
 |---|---|---|
 | `state` | `RideState` | nouvel état |
 | `previous_state` | `RideState` | optionnel |
-| `reason` | chaîne ≤ 200 | optionnel, code court (ex. `impact_detected`) |
+| `reason` | chaîne ≤ 200 | optionnel, code court (ex. `driver_breakdown`) |
 | `ts` | horodatage | |
 
 ```json
-{"type": "ride_state", "state": "incident", "previous_state": "in_progress", "reason": "impact_detected", "ts": "2026-12-13T09:52:32Z"}
+{"type": "ride_state", "state": "replacement_pending", "previous_state": "in_progress", "reason": "driver_breakdown", "ts": "2026-12-13T09:52:32Z"}
 ```
 
 ### `guardian_question` — question du gardien de trajet au passager

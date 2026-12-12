@@ -40,14 +40,14 @@ class Role(StrEnum):
 
 class RideState(StrEnum):
     REQUESTED = "requested"
-    PROPOSED = "proposed"
-    CONFIRMED = "confirmed"
+    DRIVER_ASSIGNED = "driver_assigned"
     DRIVER_EN_ROUTE = "driver_en_route"
-    ARRIVED_PICKUP = "arrived_pickup"
+    DRIVER_ARRIVED = "driver_arrived"
+    PICKED_UP = "picked_up"
     IN_PROGRESS = "in_progress"
-    COMPLETED = "completed"
-    INCIDENT = "incident"
+    ARRIVED = "arrived"
     CANCELLED = "cancelled"
+    REPLACEMENT_PENDING = "replacement_pending"
 
 
 class _Strict(BaseModel):
