@@ -153,12 +153,14 @@ Un téléphone par rôle : **passager**, **chauffeur**, **proche de confiance**.
 | Rejoindre une course, reprise après coupure réseau | ✅ côté serveur : tests, et essai en direct d'une jointure en cours de course | D : reconnexion automatique du mobile (absente) |
 | Position du véhicule qui avance sur le téléphone | ✅ côté serveur | D / E : affichage |
 | Déviation, panne, choc (déclencheurs) | ✅ côté serveur, vérifié | D / E : réaction visible sur les téléphones |
-| Commande vocale, dernier mètre | ❌ pas dans le backend | B (agents), D (voix) |
-| **Alerte au proche** | ❌ **personne n'émet encore `trusted_alert`** : la matrice et l'escalade existent mais ne sont pas branchées à un superviseur | A (superviseur de sûreté), E (écran du proche) |
+| Dernier mètre : événement `driver_approaching` | ✅ publié sous 50 m (scénario `approach`, trajet fictif) | B (agent dernier mètre), D (voix) |
+| Commande vocale | ❌ pas dans le backend | B (agents), D (voix) |
+| **Alerte au proche** | ✅ le superviseur de sûreté est branché : déviation → question au passager → faute de réponse à temps, `trusted_alert` au proche. Bouton d'urgence (`distress`) : alerte directe, silencieuse. Délais PROVISOIRES | E (écran du proche), D (bouton d'urgence) |
 
 Aujourd'hui, un scénario de démo fait avancer et dévier le véhicule et publie les événements de sécurité sur le bus du
-backend ; **aucun agent ne les consomme encore**. Les téléphones recevraient donc des positions et des changements
-d'état, mais pas encore de question du gardien ni d'alerte.
+backend ; le superviseur de sûreté les consomme (question au passager, alerte au proche), mais **aucun agent LLM ne
+les consomme encore** : le gardien de trajet est absent, donc le superviseur travaille en mode dégradé (messages
+préenregistrés, minuteries).
 
 ---
 
@@ -173,9 +175,9 @@ Les déclencheurs se lancent depuis un terminal (une ligne chacun). Sous **Windo
 | # | Étape | Ce que vous dites / faites | Commande |
 |---|---|---|---|
 | 1 | Commande vocale | Le passager dit sa destination ; le concierge demande confirmation. | *(à faire sur le téléphone, B + D)* |
-| 2 | Dernier mètre | La voiture approche ; l'application guide le passager vers elle. | *(à faire sur le téléphone, B + D)* |
+| 2 | Dernier mètre | La voiture approche ; l'application guide le passager vers elle. | `curl.exe -X POST http://localhost:8000/demo/course-demo-1/approach` *(publie `driver_approaching` sous 50 m ; la voix reste à faire, B + D)* |
 | 3 | **Déviation** | « Le chauffeur quitte l'itinéraire. » | `curl.exe -X POST http://localhost:8000/demo/course-demo-1/deviation` |
-| 4 | **Alerte au proche** | Le proche reçoit l'alerte et la position. | *(non disponible : voir section 5)* |
+| 4 | **Alerte au proche** | Le proche reçoit l'alerte et la position. | *(suite de l'étape 3 : attendre l'expiration de la question ; voir section 5)* |
 | 5 | Panne | « La voiture tombe en panne. » | `curl.exe -X POST http://localhost:8000/demo/course-demo-1/breakdown` |
 | 6 | Choc | « Un choc est détecté. » | `curl.exe -X POST http://localhost:8000/demo/course-demo-1/shock` |
 | ↺ | Recommencer | La course revient à son début. | `curl.exe -X POST http://localhost:8000/demo/course-demo-1/reset` |

@@ -55,6 +55,7 @@ Endpoint : `ws://<hôte>:8000/ws`
 | `position`, `impact_hint` | ✅ | ✅ | ❌ |
 | `ride_confirm`, `passenger_answer` | ✅ | ❌ | ❌ |
 | `driver_declaration` | ❌ | ✅ | ❌ |
+| `distress` | ✅ | ❌ | ❌ |
 | `demo_trigger` | ✅ | ✅ | ✅ |
 
 ---
@@ -154,6 +155,22 @@ Une réponse **parlée** passe par `user_request` avec `reply_to`.
 {"type": "passenger_answer", "question_id": "q-17", "choice_id": "ok"}
 ```
 
+### `distress` — bouton d'urgence du passager
+
+Réservé au **passager**. Le serveur publie `distress_received` sur le bus interne (le superviseur de sûreté alerte
+alors le proche de confiance) et **ne relaie JAMAIS ce message** : ni au chauffeur, ni au proche, ni en écho à
+l'expéditeur. Le chauffeur ne doit pas apprendre qu'une alerte silencieuse a été lancée. Il n'y a pas d'accusé de
+réception dans la v1 : le téléphone du passager ne reçoit rien en retour.
+
+| Champ | Type | |
+|---|---|---|
+| `lat`, `lon` | nombres | optionnels, **ensemble ou pas du tout** (sinon `invalid_message`). Sans eux, le serveur utilise la dernière position connue du véhicule. |
+
+```json
+{"type": "distress"}
+{"type": "distress", "lat": 36.8065, "lon": 10.1815}
+```
+
 ### `demo_trigger` — déclencher un scénario de démo
 
 Commande pour l'écran de démo : elle s'applique à la course de la connexion et **n'est jamais relayée** à la salle
@@ -162,8 +179,9 @@ Si la démo est désactivée côté serveur, la réponse est `error` `forbidden`
 
 | Champ | Type | |
 |---|---|---|
-| `scenario` | `"deviation"` \| `"breakdown"` \| `"shock"` \| `"reset"` | voir ci-dessous |
+| `scenario` | `"approach"` \| `"deviation"` \| `"breakdown"` \| `"shock"` \| `"reset"` | voir ci-dessous |
 
+- `approach` : la course repart à `driver_en_route` et le véhicule rejoue un trajet d'approche vers le point de prise en charge ; le serveur publie `driver_approaching` (distance_m) sous 50 m. Trajet fictif en attendant celui de F.
 - `deviation` : le véhicule bascule sur un trajet qui s'écarte de l'itinéraire puis de la destination.
 - `breakdown` : le véhicule s'arrête et une `driver_declaration` de type `breakdown` est émise (côté chauffeur).
 - `shock` : un `impact_hint` fort est émis (côté passager) et le véhicule s'arrête.
