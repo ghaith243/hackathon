@@ -1,0 +1,11 @@
+{
+  "country": "TN",
+  "currency": "TND",
+  "pickup_fee": 500,
+  "price_per_km": 800,
+  "price_per_minute": 150,
+  "assistance_premium": 300,
+  "confirmed": false,
+  "source": "AUCUNE - valeurs de remplissage inventees pour la demo",
+  "notes": "[A CONFIRMER] Tarif fictif de la Tunisie. Montants en millimes (1 TND = 1000 millimes), entiers. A remplacer par les vraies valeurs puis passer confirmed a true. assistance_premium est une prime versée separement : elle n'est JAMAIS ajoutee au prix paye par le passager."
+}
