@@ -69,6 +69,23 @@ from .protocol import (
     parse_client_message,
 )
 
+def _show_rafik_logs() -> None:
+    """Affiche les journaux `rafik.*` (INFO et plus) dans la console du serveur.
+
+    Sans cela, uvicorn n'affiche que ses propres journaux : « persistance PostgreSQL active » ou « 1 course restaurée »
+    resteraient invisibles et on croirait la base non lue. N'ajoute un affichage qu'une fois, et seulement si
+    personne n'en a configuré un (les tests et un `logging.basicConfig` externe restent maîtres). Jamais de
+    mot de passe dans ces messages (cf. core/pg_store.py)."""
+    base = logging.getLogger("rafik")
+    if base.handlers or logging.getLogger().handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s:     [%(name)s] %(message)s"))
+    base.addHandler(handler)
+    base.setLevel(logging.INFO)
+
+
+_show_rafik_logs()
 logger = logging.getLogger("rafik.ws")
 
 # Au-dessus de cette accélération, un `impact_hint` devient un événement `ShockSuspectedEvent`.
