@@ -28,7 +28,13 @@ from .trace import TraceEmitter
 logger = logging.getLogger("rafik.tools")
 
 # Outils qui touchent des humains ou engagent de l'argent : jamais sur la seule décision du LLM.
-SENSITIVE_TOOLS = frozenset({"commander", "alerter_proche", "alerter_assistance"})
+# Noms français de CLAUDE.md et noms anglais du gardien (ceux de l'exemple agent_trace du contrat).
+SENSITIVE_TOOLS = frozenset(
+    {
+        "commander", "alerter_proche", "alerter_assistance",
+        "alert_relative", "alert_operator", "create_ride", "cancel_ride",
+    }
+)
 DEFAULT_TOOL_TIMEOUT_S = 3.0
 
 
@@ -125,7 +131,10 @@ class ToolRegistry:
         *,
         reason: str | None,
         authorization: Authorization | None = None,
+        speak_reason: bool = True,
     ) -> ToolOutcome:
+        """`speak_reason=False` : la raison va au journal mais n'est pas envoyée au passager
+        (le gardien ne parle au passager que par tell_passenger, pour rester calme)."""
         command = ToolCommand(
             course_id=ctx.course_id,
             agent=ctx.agent,
@@ -134,7 +143,7 @@ class ToolRegistry:
             reason=reason,
             call_id=call.id,
         )
-        if reason:
+        if reason and speak_reason:
             await self._trace.thought(ctx.course_id, ctx.agent, reason)
         await self._trace.action(ctx.course_id, ctx.agent, call.name, command.arguments)
 
