@@ -152,6 +152,18 @@ export interface RideStateChanged {
   ts: IsoDateTime;
 }
 
+/** Position du véhicule émise par le serveur (rejeu GPS de démo). Distincte de `Position` (fait envoyé par un téléphone). */
+export interface VehiclePosition {
+  type: 'vehicle_position';
+  lat: number;
+  lon: number;
+  /** Mètres par seconde. */
+  speed_mps?: number;
+  /** Cap en degrés [0, 360), 0 = nord. */
+  heading_deg?: number;
+  ts: IsoDateTime;
+}
+
 export type GuardianTrigger =
   | 'route_deviation'
   | 'unexpected_stop'
@@ -217,6 +229,7 @@ export type ServerMessage =
   | Joined
   | RideProposal
   | RideStateChanged
+  | VehiclePosition
   | GuardianQuestion
   | TrustedAlert
   | AgentTrace
@@ -243,6 +256,7 @@ const INCOMING_TYPES: ReadonlySet<string> = new Set<IncomingMessage['type']>([
   'joined',
   'ride_proposal',
   'ride_state',
+  'vehicle_position',
   'guardian_question',
   'trusted_alert',
   'agent_trace',

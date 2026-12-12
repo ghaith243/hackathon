@@ -187,6 +187,17 @@ class RideStateChanged(_Strict):
     ts: AwareDatetime
 
 
+class VehiclePosition(_Strict):
+    """Position du véhicule émise par le serveur (rejeu GPS de démo, plus tard GPS filtré)."""
+
+    type: Literal["vehicle_position"] = "vehicle_position"
+    lat: Lat
+    lon: Lon
+    speed_mps: Annotated[float, Field(ge=0)] | None = None
+    heading_deg: Annotated[float, Field(ge=0, lt=360)] | None = None
+    ts: AwareDatetime
+
+
 class GuardianQuestion(_Strict):
     type: Literal["guardian_question"] = "guardian_question"
     question_id: Ident
@@ -239,6 +250,7 @@ ServerMessage = Annotated[
         Joined,
         RideProposal,
         RideStateChanged,
+        VehiclePosition,
         GuardianQuestion,
         TrustedAlert,
         AgentTrace,

@@ -197,6 +197,22 @@ Une réponse **parlée** passe par `user_request` avec `reply_to`.
 {"type": "ride_state", "state": "replacement_pending", "previous_state": "in_progress", "reason": "driver_breakdown", "ts": "2026-12-13T09:52:32Z"}
 ```
 
+### `vehicle_position` — position du véhicule
+
+Émise **par le serveur** (rejeu GPS de démo ; plus tard, position GPS filtrée). À ne pas confondre avec `position`,
+qui est un fait envoyé par un téléphone. Un client qui envoie `vehicle_position` reçoit `error` `invalid_message`.
+
+| Champ | Type | |
+|---|---|---|
+| `lat`, `lon` | nombres | |
+| `speed_mps` | nombre ≥ 0 | optionnel, mètres par seconde |
+| `heading_deg` | nombre [0, 360) | optionnel, cap (0 = nord) |
+| `ts` | horodatage | instant de l'émission |
+
+```json
+{"type": "vehicle_position", "lat": 36.80712, "lon": 10.18241, "speed_mps": 10.0, "heading_deg": 62.5, "ts": "2026-12-13T09:41:07Z"}
+```
+
 ### `guardian_question` — question du gardien de trajet au passager
 
 | Champ | Type | |
