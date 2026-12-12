@@ -48,7 +48,13 @@ EVENT_ROUTES: Mapping[str, AgentName] = {
 MESSAGE_ROUTES: Mapping[tuple[str, str], AgentName] = {
     ("user_request", "passenger"): "concierge",  # texte ou voix
     ("user_request", "trusted_contact"): "trusted_copilot",
+    ("ride_confirm", "passenger"): "concierge",  # le « oui » (ou le « non ») à une proposition
+    ("passenger_answer", "passenger"): "concierge",  # seulement pour les questions du concierge (voir plus bas)
 }
+
+# Les questions du concierge ont un identifiant préfixé : une réponse au GARDIEN (A la lui remet) ne lui
+# est jamais envoyée par erreur.
+CONCIERGE_QUESTION_PREFIX = "cq-"
 
 # Garde de routage, pas un calcul : la distance vient de l'événement publié par A.
 LAST_METER_RADIUS_M = 50.0
@@ -117,6 +123,8 @@ class Orchestrator:
             return
         kind = getattr(message, "type", "unknown")
         agent = MESSAGE_ROUTES.get((kind, sender_role))
+        if agent == "concierge" and _answers_someone_else(kind, message):
+            agent = None
         await self._dispatch(Job(course_id, kind, message, sender_role), agent, keep_latest=True)
 
     async def drain(self) -> None:
@@ -186,6 +194,19 @@ class Orchestrator:
                 job = self._pending.pop(key, None)
         finally:
             self._running.discard(key)
+
+
+def _answers_someone_else(kind: str, message: Any) -> bool:
+    """Réponse (touche ou parole) à une question qui n'est pas celle du concierge (ex. le gardien)."""
+    if kind == "passenger_answer":
+        question_id = getattr(message, "question_id", None)
+    elif kind == "user_request":
+        question_id = getattr(message, "reply_to", None)
+        if question_id is None:
+            return False  # demande ordinaire
+    else:
+        return False
+    return not str(question_id).startswith(CONCIERGE_QUESTION_PREFIX)
 
 
 def _within_last_meter(event: Any) -> bool:
