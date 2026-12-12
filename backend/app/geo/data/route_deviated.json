@@ -1,5 +1,5 @@
 {
-  "name": "route_deviation",
+  "name": "route_deviated",
   "description": "FICTIF - meme debut que route_normal, puis faux virage lateral et demi-tour (devie de plus de 300 m puis s'eloigne de la destination). A remplacer par le trajet devie fourni par F.",
   "points": [
     [36.806500, 10.181500],

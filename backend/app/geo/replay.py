@@ -166,6 +166,7 @@ class GpsReplayer:
         interval_s: float = DEFAULT_INTERVAL_S,
         speed_factor: int = 1,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if not interval_s > 0:
             raise ReplayError("interval_s doit être strictement positif")
@@ -176,9 +177,11 @@ class GpsReplayer:
         self._interval_s = interval_s
         self._factor = self._check_factor(speed_factor)
         self._sleep = sleep  # injectable : les tests vérifient les délais sans attendre
+        self._clock = clock or _utcnow  # injectable : horodatages reproductibles en test
 
         self._state = ReplayState.IDLE
         self._task: asyncio.Task[None] | None = None
+        self._holding = False  # véhicule immobilisé (panne, choc) : on répète la position, vitesse 0
         self._gate = asyncio.Event()  # levé = le rejeu avance ; baissé = en pause
         self._next_index = 0  # prochain point à émettre dans la route courante
         self._last: Point | None = None  # dernière position émise
@@ -198,6 +201,10 @@ class GpsReplayer:
     def route(self) -> Route:
         return self._route
 
+    @property
+    def holding(self) -> bool:
+        return self._holding
+
     # ------------------------------------------------------------------ commandes
 
     def start(self) -> None:
@@ -207,6 +214,7 @@ class GpsReplayer:
         self._next_index = 0
         self._last = None
         self._last_heading = None
+        self._holding = False
         self._gate.set()
         self._state = ReplayState.RUNNING
         self._task = asyncio.get_running_loop().create_task(self._run(), name=f"gps-replay-{self._ride_id}")
@@ -220,6 +228,18 @@ class GpsReplayer:
         if self._state is ReplayState.PAUSED:
             self._state = ReplayState.RUNNING
             self._gate.set()
+
+    def hold(self) -> None:
+        """Immobilise le véhicule (panne, choc) : la position est répétée à chaque tick avec une vitesse de 0.
+
+        Ce n'est pas une pause : en pause plus aucune position n'est émise, donc le service géo ne verrait
+        jamais d'arrêt prolongé. Sans effet si le rejeu n'est pas en cours."""
+        if self._state in (ReplayState.RUNNING, ReplayState.PAUSED):
+            self._holding = True
+
+    def release(self) -> None:
+        """Le véhicule repart du point où il s'est arrêté (rien n'est sauté ni répété)."""
+        self._holding = False
 
     async def stop(self) -> None:
         """Arrête le rejeu et attend la fin de la tâche : plus rien n'est émis après le retour."""
@@ -268,6 +288,10 @@ class GpsReplayer:
         try:
             while True:
                 await self._gate.wait()  # point de pause : rien n'est émis tant que le rejeu est en pause
+                if self._holding and self._last is not None:
+                    await self._emit(self._advance(self._last))  # même point : vitesse 0, cap conservé
+                    await self._sleep(self._interval_s / self._factor)
+                    continue
                 points = self._route.points
                 if self._next_index >= len(points):
                     break
@@ -302,7 +326,7 @@ class GpsReplayer:
             lon=point[1],
             speed_mps=round(speed, 2),
             heading_deg=heading,
-            ts=_utcnow(),
+            ts=self._clock(),
             speed_factor=self._factor,
         )
 

@@ -345,3 +345,65 @@ def test_registry_unknown_and_duplicate_rides():
         s.registry.create(
             "r1", passenger_id="x", destination=Place(lat=0, lon=0), price_millimes=0
         )
+
+
+# --------------------------------------------------------------------------- #
+# Remise à zéro (démo, A-07)
+# --------------------------------------------------------------------------- #
+
+
+def test_reset_gives_a_fresh_requested_ride_and_tells_everyone():
+    async def scenario():
+        s = Setup()
+        await s.reach(S.IN_PROGRESS)
+        s.events.clear()
+        old = s.ride
+        fresh = await s.registry.reset("r1", reason="demo_reset")
+        return s, old, fresh
+
+    s, old, fresh = asyncio.run(scenario())
+    assert fresh is not old and s.registry.get("r1") is fresh
+    assert fresh.state == S.REQUESTED and fresh.driver_id is None  # le chauffeur n'est pas conservé
+    # mêmes données de course
+    assert (fresh.passenger_id, fresh.destination, fresh.price_millimes) == (old.passenger_id, old.destination, old.price_millimes)
+    assert fresh.planned_route == old.planned_route and fresh.planned_route is not old.planned_route
+    # bus : un événement, avec la raison
+    assert [(e.previous, e.new, e.reason) for e in s.events] == [(S.IN_PROGRESS, S.REQUESTED, "demo_reset")]
+    # salle : tout le monde reçoit le ride_state
+    for role in Role:
+        last = s.messages(role)[-1]
+        assert (last["state"], last["previous_state"], last["reason"]) == ("requested", "in_progress", "demo_reset")
+
+
+def test_a_reset_ride_can_run_the_whole_path_again():
+    async def scenario():
+        s = Setup()
+        await s.reach(S.ARRIVED)  # état terminal
+        await s.registry.reset("r1")
+        await s.reach(S.ARRIVED)
+        return s
+
+    assert asyncio.run(scenario()).ride is not None
+
+
+def test_reset_of_an_unknown_ride_is_refused_and_has_works():
+    async def scenario():
+        s = Setup()
+        assert s.registry.has("r1") and not s.registry.has("nope")
+        with pytest.raises(UnknownRide):
+            await s.registry.reset("nope")
+
+    asyncio.run(scenario())
+
+
+def test_failing_subscriber_does_not_prevent_the_reset_announcement():
+    async def scenario():
+        async def broken(event):
+            raise RuntimeError("abonné cassé")
+
+        s = Setup(publish=broken)
+        await s.registry.reset("r1")
+        return s
+
+    s = asyncio.run(scenario())
+    assert s.messages(Role.PASSENGER)[-1]["state"] == "requested"

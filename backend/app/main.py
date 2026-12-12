@@ -1,38 +1,50 @@
-"""Backend Rafik : endpoint WebSocket /ws et salles par course.
+"""Backend Rafik : endpoint WebSocket /ws, salles par course, déclencheurs de démo.
 
 Le premier message d'une connexion doit être `join` (contrat v1 : course_id + rôle). Ensuite, chaque
-message est validé avec le contrat (app/protocol.py) puis traité par `handle_message`, qui pour
-l'instant relaie simplement aux autres clients de la salle. La logique de course et les agents
-viendront se brancher à cet endroit.
+message est validé avec le contrat (app/protocol.py) puis traité par `handle_message` : il est publié sur le
+bus d'événements quand il en produit un (déclaration du chauffeur, choc), puis relayé aux autres clients
+de la salle. Les agents viendront se brancher à cet endroit.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
-from .core.events import EventBus
-from .core.ride import RideRegistry
+from .core.events import DriverDeclaredEvent, Event, EventBus, ShockSuspectedEvent
+from .core.ride import RideRegistry, UnknownRide
 from .core.rooms import Connection, RoomManager
+from .geo.demo import DemoController, DemoOptions, DemoScenario
 from .protocol import (
     MAX_MESSAGE_BYTES,
     PROTOCOL_VERSION,
     ROLE_PERMISSIONS,
     AnyClientMessage,
+    DemoTrigger,
+    DriverDeclaration,
     ErrorCode,
     ErrorMessage,
+    Ident,
+    ImpactHint,
     Join,
     Joined,
+    Role,
     RideState,
     dump,
     parse_client_message,
 )
 
 logger = logging.getLogger("rafik.ws")
+
+# Au-dessus de cette accélération, un `impact_hint` devient un événement `ShockSuspectedEvent`.
+# VALEUR PROVISOIRE, non tirée d'une source : à valider avec la règle d'urgence (A, safety/).
+DEFAULT_SHOCK_THRESHOLD_G = 3.0
 
 JOIN_TIMEOUT_S = 10  # délai pour envoyer `join` avant fermeture de la connexion
 WS_POLICY_VIOLATION = 1008  # code de fermeture WebSocket standard : « message non conforme à la politique »
@@ -83,17 +95,80 @@ async def _reject_and_close(ws: WebSocket, error: ErrorMessage) -> None:
         pass
 
 
-async def handle_message(rooms: RoomManager, conn: Connection, msg: AnyClientMessage) -> None:
-    """Point d'accroche : ce qui se passe quand un message valide arrive.
+@dataclass
+class AppContext:
+    """Les services partagés par toutes les connexions."""
 
-    Pour l'instant : relais aux autres clients de la salle. L'orchestrateur et les agents
-    viendront s'y brancher ; `rooms.send_to_role` servira par exemple à écrire au proche seul.
+    rooms: RoomManager
+    bus: EventBus
+    rides: RideRegistry
+    shock_threshold_g: float = DEFAULT_SHOCK_THRESHOLD_G
+    demos: DemoController | None = None  # None : démo désactivée
+
+
+def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: float) -> list[Event]:
+    """Événements du bus produits par un message client. Même chemin pour un vrai téléphone et pour la démo.
+
+    Le message dit un FAIT (le chauffeur déclare une panne, le capteur a mesuré N g) ; l'événement est ce que
+    les services écoutent. Un choc sous le seuil reste un simple message relayé.
+    """
+    if isinstance(msg, DriverDeclaration):
+        return [DriverDeclaredEvent(ride_id=ride_id, kind=msg.kind, details=msg.details)]
+    if isinstance(msg, ImpactHint) and msg.magnitude_g >= shock_threshold_g:
+        return [ShockSuspectedEvent(ride_id=ride_id, at=msg.ts, magnitude_g=msg.magnitude_g)]
+    return []
+
+
+async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+    """Ce qui se passe quand un message valide (et autorisé) arrive.
+
+    1. `demo_trigger` : commande, traitée à part et jamais relayée ;
+    2. sinon : événements éventuels publiés sur le bus, puis relais aux autres clients de la salle.
+    L'orchestrateur et les agents viendront s'y brancher ; `rooms.send_to_role` servira par exemple à écrire au proche seul.
     """
     msg.sender_role = conn.role  # on ne fait jamais confiance au client pour dire qui il est
-    await rooms.broadcast(conn.ride_id, msg, exclude=conn)
+    if isinstance(msg, DemoTrigger):
+        await _handle_demo_trigger(ctx, conn, msg)
+        return
+    for event in events_for_message(conn.ride_id, msg, ctx.shock_threshold_g):
+        try:
+            await ctx.bus.publish(event)
+        except Exception:  # noqa: BLE001 — le relais à la salle ne dépend pas du bus
+            logger.exception("publication de %s en échec (ride=%s)", event.type, conn.ride_id)
+    await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
 
 
-async def serve_connection(ws: WebSocket, rooms: RoomManager) -> None:
+async def _handle_demo_trigger(ctx: AppContext, conn: Connection, msg: DemoTrigger) -> None:
+    if ctx.demos is None:
+        await ctx.rooms.send_to(conn, _error("forbidden", "La démo est désactivée sur ce serveur"))
+        return
+    try:
+        await ctx.demos.trigger(conn.ride_id, DemoScenario(msg.scenario))
+    except Exception as exc:  # noqa: BLE001 — une démo ratée ne doit pas couper la connexion
+        logger.error("scénario de démo %s en échec (%s) ride=%s", msg.scenario, type(exc).__name__, conn.ride_id)
+        await ctx.rooms.send_to(conn, _error("invalid_message", "Scénario de démo impossible"))
+
+
+class _NullSocket:
+    """Socket de la connexion virtuelle de la démo : elle n'est dans aucune salle, on n'y écrit jamais."""
+
+    async def send_text(self, data: str) -> None:
+        return None
+
+
+def _make_injector(ctx: AppContext):
+    """Fonction donnée à la démo : envoie un message client au nom d'un rôle, par `handle_message`."""
+
+    async def inject(ride_id: str, role: Role, msg: AnyClientMessage) -> None:
+        if role not in ROLE_PERMISSIONS[msg.type]:  # mêmes droits qu'un vrai client
+            raise PermissionError(f"le rôle {role} ne peut pas envoyer {msg.type}")
+        await handle_message(ctx, Connection(ws=_NullSocket(), ride_id=ride_id, role=role), msg)
+
+    return inject
+
+
+async def serve_connection(ws: WebSocket, ctx: AppContext) -> None:
+    rooms = ctx.rooms
     await ws.accept()
 
     # --- 1. Le premier message doit être un `join` valide, reçu dans les temps ---
@@ -122,10 +197,12 @@ async def serve_connection(ws: WebSocket, rooms: RoomManager) -> None:
     rooms.join(conn)
     try:
         logger.info("join ride=%s role=%s", conn.ride_id, conn.role)
-        # L'état réel viendra de la machine à états de la course ; en attendant, valeur de départ.
-        await rooms.send_to(
-            conn, Joined(course_id=conn.ride_id, role=conn.role, state=RideState.REQUESTED)
-        )
+        # État réel de la course si elle existe (créée par la démo ou le registre), sinon l'état de départ.
+        try:
+            state = ctx.rides.get(conn.ride_id).state
+        except UnknownRide:
+            state = RideState.REQUESTED
+        await rooms.send_to(conn, Joined(course_id=conn.ride_id, role=conn.role, state=state))
 
         # --- 2. Boucle de réception : une erreur renvoie `error` mais ne coupe pas la connexion ---
         while True:
@@ -140,7 +217,7 @@ async def serve_connection(ws: WebSocket, rooms: RoomManager) -> None:
                 )
             else:
                 logger.info("message type=%s ride=%s", msg.type, conn.ride_id)  # jamais le contenu
-                await handle_message(rooms, conn, msg)
+                await handle_message(ctx, conn, msg)
     except _Closed:
         pass  # déconnexion normale
     finally:
@@ -148,14 +225,34 @@ async def serve_connection(ws: WebSocket, rooms: RoomManager) -> None:
         rooms.leave(conn)
 
 
-def create_app(rooms: RoomManager | None = None, bus: EventBus | None = None) -> FastAPI:
-    """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn."""
-    app = FastAPI(title="Rafik backend")
-    app.state.rooms = rooms if rooms is not None else RoomManager()
+def create_app(
+    rooms: RoomManager | None = None,
+    bus: EventBus | None = None,
+    demo: DemoOptions | None = None,
+    shock_threshold_g: float = DEFAULT_SHOCK_THRESHOLD_G,
+) -> FastAPI:
+    """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn.
+
+    `demo` : options des déclencheurs de démo (par défaut lues dans l'environnement : RAFIK_DEMO, RAFIK_DEMO_SPEED).
+    """
+    rooms = rooms if rooms is not None else RoomManager()
     # Une seule instance du bus, partagée par toute l'application (app.state.bus) : les services s'y
     # abonnent (orchestrateur, agents) et y publient. Le registre des courses y publie chaque changement d'état.
-    app.state.bus = bus if bus is not None else EventBus()
-    app.state.rides = RideRegistry(app.state.rooms, publish=app.state.bus.publish)
+    bus = bus if bus is not None else EventBus()
+    rides = RideRegistry(rooms, publish=bus.publish)
+    ctx = AppContext(rooms=rooms, bus=bus, rides=rides, shock_threshold_g=shock_threshold_g)
+    demo = demo if demo is not None else DemoOptions.from_env()
+    if demo.enabled:
+        ctx.demos = DemoController(rooms, rides, bus.publish, _make_injector(ctx), demo)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        if ctx.demos is not None:
+            await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
+
+    app = FastAPI(title="Rafik backend", lifespan=lifespan)
+    app.state.rooms, app.state.bus, app.state.rides, app.state.demos = rooms, bus, rides, ctx.demos
 
     # CORS ouvert pour le hackathon. `*` interdit les credentials, donc allow_credentials reste False.
     # (CORS concerne le navigateur — aperçu web, upload de voix ; pas les WebSockets natives des téléphones.)
@@ -169,7 +266,13 @@ def create_app(rooms: RoomManager | None = None, bus: EventBus | None = None) ->
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
-        await serve_connection(ws, app.state.rooms)
+        await serve_connection(ws, ctx)
+
+    if ctx.demos is not None:
+        # Déclencheurs de démo. Pas d'authentification : hackathon uniquement (RAFIK_DEMO=0 les retire).
+        @app.post("/demo/{ride_id}/{scenario}")
+        async def demo_trigger(ride_id: Ident, scenario: DemoScenario) -> dict[str, str | bool]:
+            return (await ctx.demos.trigger(ride_id, scenario)).as_dict()
 
     return app
 

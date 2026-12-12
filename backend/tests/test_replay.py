@@ -701,3 +701,94 @@ def test_websocket_client_receives_positions_that_advance_along_the_route():
             assert lats == sorted(lats) and len(set(lats)) == len(lats)  # la voiture avance
             assert messages[0].speed_mps == 0 and all(m.speed_mps > 0 for m in messages[1:])
             assert replayer.state is ReplayState.FINISHED
+
+
+# --------------------------------------------------------------------------- #
+# Immobilisation du véhicule (hold / release) et horloge injectable (A-07)
+# --------------------------------------------------------------------------- #
+
+
+def test_hold_repeats_the_position_with_zero_speed_and_release_continues_from_there():
+    async def scenario():
+        route = make_route(8)
+        sleep = StepSleep()
+        h = Harness(route, sleep=sleep)
+        h.replayer.start()
+        await settle()
+        sleep.release(2)
+        await settle()
+        assert h.coords == list(route.points[:3])
+
+        h.replayer.hold()
+        assert h.replayer.holding
+        sleep.release(3)
+        await settle()
+        held = h.samples[3:]
+        assert len(held) >= 3
+        assert all((s.lat, s.lon) == route.points[2] for s in held)  # toujours au même endroit
+        assert all(s.speed_mps == 0 for s in held)
+        assert all(s.heading_deg == h.samples[2].heading_deg for s in held)  # cap conservé
+        assert [(m.lat, m.lon) for m in h.messages][3:] == [route.points[2]] * len(held)  # côté mobile aussi
+
+        h.replayer.release()
+        assert not h.replayer.holding
+        sleep.release(100)
+        await h.replayer.wait()
+        moving = h.coords[3 + len(held):]
+        assert moving == list(route.points[3:])  # ni saut ni répétition après le redémarrage
+        assert h.replayer.state is ReplayState.FINISHED
+
+    asyncio.run(scenario())
+
+
+def test_hold_has_no_effect_when_the_replay_is_not_running_and_start_clears_it():
+    async def scenario():
+        h = Harness(make_route(4))
+        h.replayer.hold()  # pas démarré
+        assert not h.replayer.holding
+        h.replayer.start()
+        await h.replayer.wait()
+        h.replayer.hold()  # terminé
+        assert not h.replayer.holding
+
+        sleep = StepSleep()
+        h2 = Harness(make_route(4), sleep=sleep)
+        h2.replayer.start()
+        await settle()
+        h2.replayer.hold()
+        await h2.replayer.stop()
+        h2.replayer.start()  # un nouveau départ n'hérite pas de l'immobilisation
+        assert not h2.replayer.holding
+        await h2.replayer.stop()
+
+    asyncio.run(scenario())
+
+
+def test_hold_keeps_the_pause_working():
+    async def scenario():
+        sleep = StepSleep()
+        h = Harness(make_route(6), sleep=sleep)
+        h.replayer.start()
+        await settle()
+        h.replayer.hold()
+        h.replayer.pause()
+        sleep.release(5)
+        await settle()
+        assert len(h.samples) == 1  # en pause : rien, même immobilisé
+        await h.replayer.stop()
+
+    asyncio.run(scenario())
+
+
+def test_injected_clock_gives_reproducible_timestamps():
+    from datetime import datetime, timedelta, timezone
+
+    async def scenario():
+        base = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc)
+        ticks = iter(base + timedelta(seconds=1.5 * i) for i in range(100))
+        h = Harness(make_route(4), clock=lambda: next(ticks))
+        h.replayer.start()
+        await h.replayer.wait()
+        assert [s.ts for s in h.samples] == [base + timedelta(seconds=1.5 * i) for i in range(4)]
+
+    asyncio.run(scenario())

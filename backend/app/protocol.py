@@ -145,6 +145,13 @@ class PassengerAnswer(_ClientMsg):
         return self
 
 
+class DemoTrigger(_ClientMsg):
+    """Commande de démo : rejoue un scénario sur la course de la connexion. Jamais relayée à la salle."""
+
+    type: Literal["demo_trigger"] = "demo_trigger"
+    scenario: Literal["deviation", "breakdown", "shock", "reset"]
+
+
 AnyClientMessage = Union[
     Join,
     Position,
@@ -153,6 +160,7 @@ AnyClientMessage = Union[
     DriverDeclaration,
     ImpactHint,
     PassengerAnswer,
+    DemoTrigger,
 ]
 ClientMessage = Annotated[AnyClientMessage, Field(discriminator="type")]
 
@@ -272,6 +280,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[Role]] = {
     "ride_confirm": frozenset({Role.PASSENGER}),
     "passenger_answer": frozenset({Role.PASSENGER}),
     "driver_declaration": frozenset({Role.DRIVER}),
+    "demo_trigger": _ALL,  # l'écran de démo peut être tenu par n'importe quel rôle
 }
 
 # --------------------------------------------------------------------------- #

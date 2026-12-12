@@ -452,7 +452,7 @@ def run_replay(planned, driven_first, switch_to=None, switch_after: int = 30, bu
 
 @pytest.fixture(scope="module")
 def routes():
-    return load_route(DATA_DIR / "route_normal.json"), load_route(DATA_DIR / "route_deviation.json")
+    return load_route(DATA_DIR / "route_normal.json"), load_route(DATA_DIR / "route_deviated.json")
 
 
 def test_normal_trip_triggers_nothing(routes):

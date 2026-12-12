@@ -55,6 +55,7 @@ Endpoint : `ws://<hôte>:8000/ws`
 | `position`, `impact_hint` | ✅ | ✅ | ❌ |
 | `ride_confirm`, `passenger_answer` | ✅ | ❌ | ❌ |
 | `driver_declaration` | ❌ | ✅ | ❌ |
+| `demo_trigger` | ✅ | ✅ | ✅ |
 
 ---
 
@@ -151,6 +152,27 @@ Une réponse **parlée** passe par `user_request` avec `reply_to`.
 
 ```json
 {"type": "passenger_answer", "question_id": "q-17", "choice_id": "ok"}
+```
+
+### `demo_trigger` — déclencher un scénario de démo
+
+Commande pour l'écran de démo : elle s'applique à la course de la connexion et **n'est jamais relayée** à la salle
+(les autres clients ne voient que les conséquences). Équivalent HTTP : `POST /demo/{ride_id}/{scenario}`.
+Si la démo est désactivée côté serveur, la réponse est `error` `forbidden`.
+
+| Champ | Type | |
+|---|---|---|
+| `scenario` | `"deviation"` \| `"breakdown"` \| `"shock"` \| `"reset"` | voir ci-dessous |
+
+- `deviation` : le véhicule bascule sur un trajet qui s'écarte de l'itinéraire puis de la destination.
+- `breakdown` : le véhicule s'arrête et une `driver_declaration` de type `breakdown` est émise (côté chauffeur).
+- `shock` : un `impact_hint` fort est émis (côté passager) et le véhicule s'arrête.
+- `reset` : la course revient à son début (nouvelle course à `requested`, rejeu depuis le premier point).
+
+Un scénario déjà actif n'est pas rejoué (utiliser `reset`). Un premier déclencheur sur une course sans démo la démarre.
+
+```json
+{"type": "demo_trigger", "scenario": "deviation"}
 ```
 
 ---

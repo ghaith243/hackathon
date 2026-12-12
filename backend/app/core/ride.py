@@ -248,6 +248,41 @@ class RideRegistry:
         except KeyError:
             raise UnknownRide(f"Course inconnue : {ride_id}") from None
 
+    def has(self, ride_id: str) -> bool:
+        return ride_id in self._rides
+
+    async def reset(self, ride_id: str, *, reason: str | None = None) -> Ride:
+        """Remplace la course par une neuve à `requested` (mêmes données), pour rejouer une démo.
+
+        Ce n'est PAS une transition : `requested` n'est atteignable depuis aucun état. On prévient quand même
+        les abonnés du bus (`RideStateChangedEvent`) et la salle (`ride_state`) pour qu'ils repartent de zéro.
+        """
+        old = self.get(ride_id)
+        async with old.lock:  # attend une éventuelle transition en cours sur l'ancienne course
+            at = datetime.now(timezone.utc)
+            previous = old.state
+            fresh = Ride(
+                ride_id=old.ride_id,
+                passenger_id=old.passenger_id,
+                destination=old.destination,
+                price_millimes=old.price_millimes,
+                planned_route=list(old.planned_route),
+            )
+            message = RideStateMessage(
+                state=RideState.REQUESTED, previous_state=previous, reason=reason, ts=at
+            )
+            event = RideStateChangedEvent(
+                ride_id=ride_id, previous=previous, new=RideState.REQUESTED, reason=reason, at=at
+            )
+            self._rides[ride_id] = fresh
+            logger.info("ride=%s remise à zéro (%s -> requested)", ride_id, previous.value)
+            try:
+                await self._publish(event)
+            except Exception:  # noqa: BLE001
+                logger.exception("publication de l'événement ride_state_changed en échec")
+            await self._rooms.broadcast(ride_id, message)
+        return fresh
+
     def all(self) -> list[Ride]:
         return list(self._rides.values())
 
