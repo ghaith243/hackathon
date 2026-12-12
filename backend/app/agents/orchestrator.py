@@ -42,6 +42,8 @@ EVENT_ROUTES: Mapping[str, AgentName] = {
     "prolonged_stop": "guardian",
     "shock_suspected": "guardian",
     "driver_declared": "guardian",
+    "passenger_answered": "guardian",  # bouton d'une question du superviseur (« ça va » / « aide »)
+    "ride_state_changed": "guardian",  # remise à zéro d'une course (démo) : le gardien oublie son dossier
     "driver_approaching": "last_meter",  # nom d'événement à confirmer avec A
 }
 
@@ -51,10 +53,15 @@ MESSAGE_ROUTES: Mapping[tuple[str, str], AgentName] = {
     ("ride_confirm", "passenger"): "concierge",  # le « oui » (ou le « non ») à une proposition
     ("passenger_answer", "passenger"): "concierge",  # seulement pour les questions du concierge (voir plus bas)
 }
+# Réponse PARLÉE (user_request.reply_to) à une question qui n'est pas celle du concierge -> gardien. Un bouton
+# (passenger_answer) arrive au gardien par l'événement `passenger_answered` du bus. Un éventuel double envoi
+# est sans effet : le gardien ne vibre, n'alerte et ne surveille qu'une fois par règle.
 
 # Les questions du concierge ont un identifiant préfixé : une réponse au GARDIEN (A la lui remet) ne lui
 # est jamais envoyée par erreur.
 CONCIERGE_QUESTION_PREFIX = "cq-"
+
+RESET_STATE = "requested"  # une course ne revient à `requested` que par une remise à zéro (cf. superviseur de A)
 
 # Garde de routage, pas un calcul : la distance vient de l'événement publié par A.
 LAST_METER_RADIUS_M = 50.0
@@ -88,11 +95,15 @@ class Orchestrator:
         emergency: EmergencyRule,
         on_emergency: AlarmCallback,
         trace: TraceEmitter,
+        alarm_trace: TraceEmitter | None = None,
     ) -> None:
         self._workers = dict(workers)
         self._emergency = emergency
         self._on_emergency = on_emergency
         self._trace = trace
+        # Trace des urgences : à brancher sur le PROCHE SEUL (comme le superviseur de A). Une détresse est
+        # silencieuse : ni le passager ni le chauffeur ne doivent la voir passer dans le panneau de trace.
+        self._alarm_trace = alarm_trace or trace
         self._running: set[_Key] = set()
         self._pending: dict[_Key, Job] = {}
         self._tasks: set[asyncio.Task[None]] = set()
@@ -114,6 +125,10 @@ class Orchestrator:
         agent = EVENT_ROUTES.get(kind)
         if agent == "last_meter" and not _within_last_meter(event):
             agent = None
+        if kind == "passenger_answered" and _is_concierge_question(getattr(event, "question_id", None)):
+            agent = None  # le concierge la reçoit déjà par le message passenger_answer
+        if kind == "ride_state_changed" and str(getattr(event, "new", "")) != RESET_STATE:
+            agent = None  # seule la remise à zéro intéresse le gardien
         await self._dispatch(Job(course_id, kind, event), agent, keep_latest=False)
 
     async def handle_message(self, course_id: str, sender_role: str, message: Any) -> None:
@@ -124,7 +139,7 @@ class Orchestrator:
         kind = getattr(message, "type", "unknown")
         agent = MESSAGE_ROUTES.get((kind, sender_role))
         if agent == "concierge" and _answers_someone_else(kind, message):
-            agent = None
+            agent = "guardian" if kind == "user_request" else None
         await self._dispatch(Job(course_id, kind, message, sender_role), agent, keep_latest=True)
 
     async def drain(self) -> None:
@@ -149,7 +164,7 @@ class Orchestrator:
                 "ALERTE NON TRANSMISE au superviseur (course %s, %s)", signal.course_id, signal.kind, exc_info=True
             )
         finally:
-            await self._trace.decision(
+            await self._alarm_trace.decision(
                 signal.course_id, "emergency_rule", "emergency", f"{signal.kind} ({signal.source}) -> superviseur"
             )
 
@@ -206,7 +221,11 @@ def _answers_someone_else(kind: str, message: Any) -> bool:
             return False  # demande ordinaire
     else:
         return False
-    return not str(question_id).startswith(CONCIERGE_QUESTION_PREFIX)
+    return not _is_concierge_question(question_id)
+
+
+def _is_concierge_question(question_id: Any) -> bool:
+    return str(question_id).startswith(CONCIERGE_QUESTION_PREFIX)
 
 
 def _within_last_meter(event: Any) -> bool:

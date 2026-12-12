@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from app.protocol import AgentTrace, dump
+from app.protocol import AgentTrace, dump, parse_server_message
 
 from .journal import AgentName, to_jsonable, utc_now
 
@@ -47,6 +47,16 @@ _WORD_SPLIT = re.compile(r"[^0-9a-zA-Z]+|(?<=[a-z0-9])(?=[A-Z])")
 MAX_ACTION = 100
 MAX_TOOL = 100
 MAX_RESULT = 500
+
+
+def role_sink(rooms: Any, role: Any) -> TraceSink:
+    """Trace vers UN rôle de la course (ex. le proche seul, comme le superviseur de A). À utiliser pour le
+    gardien : une alerte, et surtout une détresse silencieuse, ne doit jamais apparaître chez le chauffeur."""
+
+    async def send(course_id: str, text: str) -> None:
+        await rooms.send_to_role(course_id, role, parse_server_message(text))
+
+    return send
 
 
 class TraceEmitter:

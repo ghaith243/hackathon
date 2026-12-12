@@ -58,6 +58,9 @@ class FakeMonitor:
     async def driver_declaration(self, course_id: str) -> DriverStatement | None:
         return self.declaration
 
+    async def last_position(self, course_id: str) -> None:
+        return None
+
 
 @dataclass
 class FakeLine:
@@ -87,7 +90,7 @@ class FakeResponders:
     async def alert_relative(self, course_id: str, level: str, text: str) -> None:
         self.relative.append((level, text))
 
-    async def alert_operator(self, course_id: str, reason: str) -> None:
+    async def alert_operator(self, course_id: str, reason: str, position: object = None) -> None:
         self.operator.append(reason)
 
 
@@ -405,7 +408,7 @@ def test_monitor_failure_never_crashes_the_guardian() -> None:
 
 def test_failed_handoff_is_reported_not_hidden() -> None:
     class DeafOperator(FakeResponders):
-        async def alert_operator(self, course_id: str, reason: str) -> None:
+        async def alert_operator(self, course_id: str, reason: str, position: object = None) -> None:
             raise ConnectionError("opérateur injoignable")
 
     world = build([], NORMAL_DETOUR, default=tool_call("get_route_status"))
