@@ -173,6 +173,7 @@ class Ride:
     price_millimes: int  # entier : 1 TND = 1000 millimes (cf. contrat)
     planned_route: list[tuple[float, float]] = field(default_factory=list)  # (lat, lon) ; geo en tirera la géométrie
     driver_id: str | None = None
+    pickup: Place | None = None  # point de prise en charge, renseigné À LA CRÉATION (None : inconnu)
     # Sérialise les transitions d'une même course (cf. RideRegistry.transition).
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _state: State = field(default_factory=lambda: _STATES[RideState.REQUESTED], init=False, repr=False)
@@ -235,6 +236,7 @@ class RideRegistry:
         destination: Place,
         price_millimes: int,
         planned_route: Iterable[tuple[float, float]] = (),
+        pickup: Place | None = None,
     ) -> Ride:
         if ride_id in self._rides:
             raise DuplicateRide(f"La course {ride_id} existe déjà")
@@ -244,6 +246,7 @@ class RideRegistry:
             destination=destination,
             price_millimes=price_millimes,
             planned_route=list(planned_route),
+            pickup=pickup,
         )
         self._rides[ride_id] = ride
         return ride
@@ -278,6 +281,7 @@ class RideRegistry:
                 destination=old.destination,
                 price_millimes=old.price_millimes,
                 planned_route=list(old.planned_route),
+                pickup=old.pickup,
             )
             message = RideStateMessage(
                 state=RideState.REQUESTED, previous_state=previous, reason=reason, ts=at

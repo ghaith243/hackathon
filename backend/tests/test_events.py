@@ -15,6 +15,7 @@ from app.core.events import (
     ALL_EVENT_TYPES,
     DestinationMovingAwayEvent,
     DistressReceivedEvent,
+    DriverApproachingEvent,
     DriverDeclaredEvent,
     Event,
     EventBus,
@@ -181,7 +182,7 @@ def test_subscribe_rejects_sync_callback_and_non_event_class():
 # --------------------------------------------------------------------------- #
 
 
-def test_the_eight_events_exist_with_the_agreed_names_and_are_immutable():
+def test_the_nine_events_exist_with_the_agreed_names_and_are_immutable():
     assert sorted(t.type for t in ALL_EVENT_TYPES) == sorted(
         [
             "ride_state_changed",
@@ -192,6 +193,7 @@ def test_the_eight_events_exist_with_the_agreed_names_and_are_immutable():
             "driver_declared",
             "passenger_answered",
             "distress_received",
+            "driver_approaching",
         ]
     )
     samples = [
@@ -203,6 +205,7 @@ def test_the_eight_events_exist_with_the_agreed_names_and_are_immutable():
         DriverDeclaredEvent(ride_id="r1", kind="breakdown"),
         PassengerAnsweredEvent(ride_id="r1", question_id="q-1", choice_id="ok"),
         DistressReceivedEvent(ride_id="r1"),
+        DriverApproachingEvent(ride_id="r1", lat=1, lon=1, distance_m=42.0),
     ]
     assert {type(e) for e in samples} == set(ALL_EVENT_TYPES)
     for event in samples:

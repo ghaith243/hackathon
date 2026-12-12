@@ -1,5 +1,9 @@
 """Déclencheurs de démo : rejouer à la demande les scénarios déviation, panne, choc, et remettre à zéro (A-07).
 
+Scénario `approach` (dernier mètre) : la course repart à `driver_en_route` et le véhicule rejoue un trajet d'approche
+qui converge vers le point de prise en charge ; `driver_approaching` est publié par le service d'approche
+(geo/approach.py), comme avec un vrai chauffeur. Un autre scénario, ou `reset`, ramène la course en trajet normal.
+
 Règle : AUCUN raccourci. Un scénario ne publie jamais lui-même sur le bus les événements de panne ou de choc :
   - `breakdown` et `shock` fabriquent le message qu'un vrai téléphone enverrait (`driver_declaration`,
     `impact_hint`) et le font passer par `inject`, c'est-à-dire par `handle_message` de main.py : mêmes contrôles
@@ -23,6 +27,7 @@ from pathlib import Path
 from ..core.ride import RideRegistry
 from ..core.rooms import RoomManager
 from ..protocol import AnyClientMessage, DriverDeclaration, ImpactHint, Place, Role, RideState
+from .approach import ApproachTracker
 from .monitor import Publisher, RideMonitor
 from .replay import ALLOWED_FACTORS, DATA_DIR, DEFAULT_INTERVAL_S, GpsReplayer, Route, load_route
 
@@ -30,6 +35,7 @@ logger = logging.getLogger("rafik.demo")
 
 NORMAL_ROUTE_FILE = "route_normal.json"
 DEVIATED_ROUTE_FILE = "route_deviated.json"  # s'éloigne de l'itinéraire puis de la destination
+APPROACH_ROUTE_FILE = "route_approach.json"  # converge vers le point de prise en charge (= début de route_normal)
 
 DEMO_PASSENGER_ID = "demo-passenger"
 DEMO_DRIVER_ID = "demo-driver"
@@ -39,6 +45,10 @@ DEMO_BREAKDOWN_DETAILS = "Panne moteur (démo)"
 DEMO_RESET_REASON = "demo_reset"
 
 # Montée de la course jusqu'au trajet en cours, par de vraies transitions de la machine à états.
+_APPROACH_PROGRESS = (
+    RideState.DRIVER_ASSIGNED,
+    RideState.DRIVER_EN_ROUTE,
+)
 _RIDE_PROGRESS = (
     RideState.DRIVER_ASSIGNED,
     RideState.DRIVER_EN_ROUTE,
@@ -52,6 +62,7 @@ class DemoScenario(StrEnum):
     DEVIATION = "deviation"
     BREAKDOWN = "breakdown"
     SHOCK = "shock"
+    APPROACH = "approach"
     RESET = "reset"
 
 
@@ -103,8 +114,9 @@ class DemoOptions:
 @dataclass
 class _Session:
     replayer: GpsReplayer
-    monitor: RideMonitor
+    monitor: RideMonitor | None  # None pendant l'approche (pas encore de trajet à surveiller)
     active: set[DemoScenario]
+    approach: bool = False  # session « chauffeur en route vers le passager » plutôt que « trajet en cours »
 
 
 class DemoController:
@@ -117,15 +129,18 @@ class DemoController:
         publish: Publisher,
         inject: Inject,
         options: DemoOptions | None = None,
+        approach: ApproachTracker | None = None,
     ) -> None:
         self._rooms = rooms
         self._rides = rides
         self._publish = publish
         self._inject = inject
         self._opts = options or DemoOptions()
+        self._approach = approach or ApproachTracker(rides, publish)
         # Chargés au démarrage : un fichier de trajet absent ou invalide doit se voir tout de suite.
         self._normal: Route = load_route(self._opts.routes_dir / NORMAL_ROUTE_FILE)
         self._deviated: Route = load_route(self._opts.routes_dir / DEVIATED_ROUTE_FILE)
+        self._approach_route: Route = load_route(self._opts.routes_dir / APPROACH_ROUTE_FILE)
         self._sessions: dict[str, _Session] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -141,9 +156,15 @@ class DemoController:
         # Un verrou par course : deux déclenchements simultanés (POST + WebSocket) ne s'entremêlent pas.
         async with self._locks.setdefault(ride_id, asyncio.Lock()):
             session = self._sessions.get(ride_id)
-            if scenario is DemoScenario.RESET or session is None:
-                session = await self._reset(ride_id)  # un premier déclencheur démarre la course de démo
+            want_approach = scenario is DemoScenario.APPROACH
+            if scenario is DemoScenario.RESET or session is None or session.approach != want_approach:
+                # Un premier déclencheur démarre la course de démo ; passer de l'approche au trajet (ou l'inverse)
+                # repart d'une course neuve.
+                session = await self._reset(ride_id, approach=want_approach)
                 if scenario is DemoScenario.RESET:
+                    return self._result(ride_id, scenario, True, session)
+                if want_approach:
+                    session.active.add(scenario)
                     return self._result(ride_id, scenario, True, session)
             if scenario in session.active:
                 return self._result(ride_id, scenario, False, session)
@@ -178,8 +199,9 @@ class DemoController:
     def _now(self) -> datetime:
         return self._opts.clock() if self._opts.clock else datetime.now(timezone.utc)
 
-    async def _reset(self, ride_id: str) -> _Session:
-        """Course neuve à `requested`, montée jusqu'à `in_progress` par de vraies transitions, rejeu depuis le début."""
+    async def _reset(self, ride_id: str, *, approach: bool = False) -> _Session:
+        """Course neuve à `requested`, montée par de vraies transitions (jusqu'à `in_progress`, ou `driver_en_route`
+        pour l'approche), rejeu depuis le début."""
         old = self._sessions.pop(ride_id, None)
         if old is not None:
             await old.replayer.stop()  # plus aucune position de l'ancien rejeu ne doit partir
@@ -193,27 +215,36 @@ class DemoController:
                 destination=Place(lat=self._normal.points[-1][0], lon=self._normal.points[-1][1]),
                 price_millimes=DEMO_PRICE_MILLIMES,
                 planned_route=self._normal.points,
+                pickup=self._pickup(),
             )
-        for target in _RIDE_PROGRESS:
+        ride = self._rides.get(ride_id)
+        if ride.pickup is None:  # course préexistante sans point de prise en charge : celui de la démo
+            ride.pickup = self._pickup()
+        self._approach.forget(ride_id)
+        for target in _APPROACH_PROGRESS if approach else _RIDE_PROGRESS:
             await self._rides.transition(
                 ride_id, target, driver_id=DEMO_DRIVER_ID if target is RideState.DRIVER_ASSIGNED else None
             )
 
-        monitor = RideMonitor(ride_id, self._normal.points, self._normal.points[-1], self._publish)
+        monitor = None if approach else RideMonitor(ride_id, self._normal.points, self._normal.points[-1], self._publish)
         replayer = GpsReplayer(
             ride_id,
-            self._normal,
+            self._approach_route if approach else self._normal,
             self._rooms,
-            on_position=monitor.ingest,
+            on_position=self._approach.ingest_sample if approach else monitor.ingest,
             interval_s=self._opts.interval_s,
             speed_factor=self._opts.speed_factor,
             sleep=self._opts.sleep,
             clock=self._opts.clock,
         )
-        session = _Session(replayer=replayer, monitor=monitor, active=set())
+        session = _Session(replayer=replayer, monitor=monitor, active=set(), approach=approach)
         self._sessions[ride_id] = session
         replayer.start()
         return session
+
+    def _pickup(self) -> Place:
+        """Point de prise en charge de la démo : le départ du trajet normal (l'approche y converge)."""
+        return Place(lat=self._normal.points[0][0], lon=self._normal.points[0][1])
 
     def _result(self, ride_id: str, scenario: DemoScenario, applied: bool, session: _Session) -> DemoResult:
         return DemoResult(

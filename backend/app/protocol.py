@@ -145,11 +145,26 @@ class PassengerAnswer(_ClientMsg):
         return self
 
 
+class Distress(_ClientMsg):
+    """Bouton d'urgence du passager. Alerte SILENCIEUSE : jamais relayée à la salle (le chauffeur ne doit pas
+    l'apprendre). Sans position, le serveur utilise la dernière position connue du véhicule."""
+
+    type: Literal["distress"] = "distress"
+    lat: Lat | None = None
+    lon: Lon | None = None
+
+    @model_validator(mode="after")
+    def _both_or_none(self) -> Distress:
+        if (self.lat is None) != (self.lon is None):
+            raise ValueError("lat et lon vont ensemble : les deux, ou aucun")
+        return self
+
+
 class DemoTrigger(_ClientMsg):
     """Commande de démo : rejoue un scénario sur la course de la connexion. Jamais relayée à la salle."""
 
     type: Literal["demo_trigger"] = "demo_trigger"
-    scenario: Literal["deviation", "breakdown", "shock", "reset"]
+    scenario: Literal["deviation", "breakdown", "shock", "approach", "reset"]
 
 
 AnyClientMessage = Union[
@@ -160,6 +175,7 @@ AnyClientMessage = Union[
     DriverDeclaration,
     ImpactHint,
     PassengerAnswer,
+    Distress,
     DemoTrigger,
 ]
 ClientMessage = Annotated[AnyClientMessage, Field(discriminator="type")]
@@ -279,6 +295,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[Role]] = {
     "impact_hint": frozenset({Role.PASSENGER, Role.DRIVER}),
     "ride_confirm": frozenset({Role.PASSENGER}),
     "passenger_answer": frozenset({Role.PASSENGER}),
+    "distress": frozenset({Role.PASSENGER}),
     "driver_declaration": frozenset({Role.DRIVER}),
     "demo_trigger": _ALL,  # l'écran de démo peut être tenu par n'importe quel rôle
 }

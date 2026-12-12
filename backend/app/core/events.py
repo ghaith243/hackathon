@@ -107,6 +107,18 @@ class PassengerAnsweredEvent(Event):
 
 
 @dataclass(frozen=True, kw_only=True)
+class DriverApproachingEvent(Event):
+    """Le chauffeur est tout près du point de prise en charge : déclenche le « dernier mètre ».
+
+    Publié UNE fois par approche (le service géo ré-arme l'événement si le chauffeur s'éloigne puis revient)."""
+
+    type: ClassVar[str] = "driver_approaching"
+    lat: float
+    lon: float
+    distance_m: float  # distance restante jusqu'au point de prise en charge
+
+
+@dataclass(frozen=True, kw_only=True)
 class DistressReceivedEvent(Event):
     """Alerte silencieuse du passager."""
 
@@ -124,6 +136,7 @@ ALL_EVENT_TYPES: tuple[type[Event], ...] = (
     DriverDeclaredEvent,
     PassengerAnsweredEvent,
     DistressReceivedEvent,
+    DriverApproachingEvent,
 )
 
 # --------------------------------------------------------------------------- #

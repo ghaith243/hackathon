@@ -17,9 +17,17 @@ from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
-from .core.events import DriverDeclaredEvent, Event, EventBus, PassengerAnsweredEvent, ShockSuspectedEvent
+from .core.events import (
+    DistressReceivedEvent,
+    DriverDeclaredEvent,
+    Event,
+    EventBus,
+    PassengerAnsweredEvent,
+    ShockSuspectedEvent,
+)
 from .core.ride import RideRegistry, UnknownRide
 from .core.rooms import Connection, RoomManager
+from .geo.approach import ApproachTracker
 from .geo.demo import DemoController, DemoOptions, DemoScenario
 from .safety.supervisor import SafetySupervisor
 from .protocol import (
@@ -28,6 +36,7 @@ from .protocol import (
     ROLE_PERMISSIONS,
     AnyClientMessage,
     DemoTrigger,
+    Distress,
     DriverDeclaration,
     ErrorCode,
     ErrorMessage,
@@ -36,6 +45,7 @@ from .protocol import (
     Join,
     Joined,
     PassengerAnswer,
+    Position,
     Role,
     RideState,
     UserRequest,
@@ -108,6 +118,7 @@ class AppContext:
     shock_threshold_g: float = DEFAULT_SHOCK_THRESHOLD_G
     demos: DemoController | None = None  # None : démo désactivée
     safety: SafetySupervisor | None = None  # None : superviseur de sûreté non démarré (tests)
+    approach: ApproachTracker | None = None  # positions du chauffeur -> driver_approaching
 
 
 def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: float) -> list[Event]:
@@ -137,6 +148,14 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
     if isinstance(msg, DemoTrigger):
         await _handle_demo_trigger(ctx, conn, msg)
         return
+    if isinstance(msg, Distress):
+        await _handle_distress(ctx, conn, msg)
+        return  # JAMAIS relayée : le chauffeur ne doit pas apprendre qu'une alerte silencieuse a été lancée
+    if isinstance(msg, Position) and conn.role == Role.DRIVER and ctx.approach is not None:
+        try:
+            await ctx.approach.ingest(conn.ride_id, msg.lat, msg.lon, msg.ts)
+        except Exception:  # noqa: BLE001 — le relais de la position ne dépend pas du service d'approche
+            logger.exception("service d'approche en échec (ride=%s)", conn.ride_id)
     for event in events_for_message(conn.ride_id, msg, ctx.shock_threshold_g):
         try:
             await ctx.bus.publish(event)
@@ -175,6 +194,23 @@ def _welcome(ctx: AppContext, conn: Connection) -> list[BaseModel]:
         messages.append(last_change)  # sérialisé aussitôt : aucune copie utile
     messages.extend(ctx.rooms.resume_messages(conn.ride_id, conn.role))
     return messages
+
+
+async def _handle_distress(ctx: AppContext, conn: Connection, msg: Distress) -> None:
+    """Bouton d'urgence : publie `distress_received` sur le bus, sans aucun écho ni relais.
+
+    Sans position dans le message, on prend la dernière position connue du véhicule. Rien n'est renvoyé au
+    passager (alerte silencieuse) : le contrat v1 n'a pas d'accusé. Le contenu n'est jamais journalisé.
+    """
+    lat, lon = msg.lat, msg.lon
+    if lat is None or lon is None:
+        last = ctx.rooms.last_position(conn.ride_id)
+        lat, lon = (last.lat, last.lon) if last is not None else (None, None)
+    logger.warning("distress reçue ride=%s", conn.ride_id)
+    try:
+        await ctx.bus.publish(DistressReceivedEvent(ride_id=conn.ride_id, lat=lat, lon=lon))
+    except Exception:  # noqa: BLE001 — l'échec ne doit pas couper la connexion, mais il doit se voir
+        logger.exception("publication de distress_received en échec (ride=%s)", conn.ride_id)
 
 
 async def _handle_demo_trigger(ctx: AppContext, conn: Connection, msg: DemoTrigger) -> None:
@@ -278,9 +314,10 @@ def create_app(
     bus = bus if bus is not None else EventBus()
     rides = RideRegistry(rooms, publish=bus.publish)
     ctx = AppContext(rooms=rooms, bus=bus, rides=rides, shock_threshold_g=shock_threshold_g)
+    ctx.approach = ApproachTracker(rides, bus.publish)
     demo = demo if demo is not None else DemoOptions.from_env()
     if demo.enabled:
-        ctx.demos = DemoController(rooms, rides, bus.publish, _make_injector(ctx), demo)
+        ctx.demos = DemoController(rooms, rides, bus.publish, _make_injector(ctx), demo, approach=ctx.approach)
     if safety:
         ctx.safety = SafetySupervisor(bus, rooms, rides)
         ctx.safety.start()

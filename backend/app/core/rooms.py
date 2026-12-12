@@ -216,6 +216,13 @@ class RoomManager:
         targets = [c for c in self.connections(ride_id, role) if c is not exclude]
         return await self._deliver(targets, dump(message))
 
+    async def send_to_passenger(self, ride_id: str, message: BaseModel) -> int:
+        """Envoie au PASSAGER seul (ni chauffeur ni proche). Alias de `send_to_role(..., Role.PASSENGER, ...)`.
+
+        Retourne le nombre de livraisons (0 si le passager est hors ligne : une `guardian_question` est alors
+        gardée en mémoire et rejouée à sa reconnexion, cf. reprise A-10)."""
+        return await self.send_to_role(ride_id, Role.PASSENGER, message)
+
     async def _deliver(self, targets: list[Connection], text: str) -> int:
         """Le message est sérialisé une fois par l'appelant, puis envoyé à tous en parallèle.
 
