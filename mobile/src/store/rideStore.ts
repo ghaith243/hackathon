@@ -47,6 +47,8 @@ export interface RideStore {
   stateUpdatedAt: number | null;
   vehicle: VehiclePosition | null;
   proposal: RideProposal | null;
+  /** Propositions auxquelles le passager a déjà répondu : un renvoi après reconnexion ne les rouvre pas. */
+  answeredProposalIds: string[];
   guardianQuestion: PendingGuardianQuestion | null;
   alerts: TrustedAlert[];
   traces: AgentTrace[];
@@ -65,6 +67,8 @@ export interface RideStore {
   /** Appelée quand le passager a répondu (ou que la question a expiré). */
   clearGuardianQuestion: (questionId: string) => void;
   clearProposal: (proposalId: string) => void;
+  /** Le passager a dit oui ou non : la proposition est fermée et ne sera plus rouverte. */
+  markProposalAnswered: (proposalId: string) => void;
   addAlert: (message: TrustedAlert) => void;
   addTrace: (message: AgentTrace) => void;
 }
@@ -76,6 +80,7 @@ const emptyRide = {
   stateUpdatedAt: null,
   vehicle: null,
   proposal: null,
+  answeredProposalIds: [] as string[],
   guardianQuestion: null,
   alerts: [],
   traces: [],
@@ -118,7 +123,8 @@ export const useRideStore = create<RideStore>()((set) => ({
       stateUpdatedAt: Date.now(),
     })),
   applyVehicle: (vehicle) => set({ vehicle }),
-  applyProposal: (proposal) => set({ proposal }),
+  applyProposal: (proposal) =>
+    set((s) => (s.answeredProposalIds.includes(proposal.proposal_id) ? s : { proposal })),
   applyGuardianQuestion: (message) => {
     const now = Date.now();
     set({ guardianQuestion: { ...message, received_at: now, deadline_at: now + message.timeout_s * 1000 } });
@@ -127,6 +133,11 @@ export const useRideStore = create<RideStore>()((set) => ({
     set((s) => (s.guardianQuestion?.question_id === questionId ? { guardianQuestion: null } : s)),
   clearProposal: (proposalId) =>
     set((s) => (s.proposal?.proposal_id === proposalId ? { proposal: null } : s)),
+  markProposalAnswered: (proposalId) =>
+    set((s) => ({
+      answeredProposalIds: appendCapped(s.answeredProposalIds, proposalId, 20),
+      proposal: s.proposal?.proposal_id === proposalId ? null : s.proposal,
+    })),
   addAlert: (message) => set((s) => ({ alerts: appendCapped(s.alerts, message, MAX_ALERTS) })),
   addTrace: (message) => set((s) => ({ traces: appendCapped(s.traces, message, MAX_TRACES) })),
 }));
