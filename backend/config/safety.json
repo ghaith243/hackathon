@@ -1,0 +1,24 @@
+{
+  "confirmed": false,
+  "notes": "[A CONFIRMER] Valeurs PROVISOIRES, tirees d'aucune source : a fixer avec l'equipe securite avant toute utilisation reelle. Delais en secondes, distances en metres. help_keywords : partie darija/arabe a faire valider par un locuteur (C).",
+  "escalation": { "passenger_s": 20, "driver_s": 30, "contact_s": 60 },
+  "supervisor": { "advice_timeout_s": 8, "stop_check_s": 2 },
+  "shock_threshold_g": 3.0,
+  "monitor": {
+    "deviation_threshold_m": 300,
+    "deviation_clear_ratio": 0.8,
+    "deviation_confirm_positions": 1,
+    "moving_away_streak": 5,
+    "moving_away_min_delta_m": 50,
+    "stop_speed_mps": 0.5,
+    "stop_duration_s": 180
+  },
+  "approach": { "early_trigger_m": 200, "trigger_m": 50, "rearm_margin_m": 30 },
+  "gps_filter": { "max_accuracy_m": 50, "max_speed_mps": 70, "confirm_positions": 3 },
+  "sharing": { "default_mode": "alert_only" },
+  "help_keywords": [
+    "aidez moi", "aide moi", "au secours", "a l aide", "urgence", "secours", "help",
+    "3awnouni", "3awenouni", "3awni", "3awenni", "ya 3bed rabbi", "ya 3bad rabbi", "najda", "ennajda",
+    "عاونوني", "عاوني", "النجدة", "نجدة", "ساعدوني", "يا عباد الله"
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "code": "Ok",
+  "routes": [
+    {
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [10.1815, 36.8065],
+          [10.1900, 36.8150],
+          [10.2000, 36.8300],
+          [10.2150, 36.8450]
+        ]
+      },
+      "legs": [
+        {
+          "steps": [],
+          "summary": "",
+          "weight": 612.8,
+          "duration": 612.8,
+          "distance": 5321.4
+        }
+      ],
+      "weight_name": "routability",
+      "weight": 612.8,
+      "duration": 612.8,
+      "distance": 5321.4
+    },
+    {
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [10.1815, 36.8065],
+          [10.1850, 36.8200],
+          [10.2000, 36.8380],
+          [10.2150, 36.8450]
+        ]
+      },
+      "legs": [
+        {
+          "steps": [],
+          "summary": "",
+          "weight": 700.5,
+          "duration": 700.5,
+          "distance": 5870.2
+        }
+      ],
+      "weight_name": "routability",
+      "weight": 700.5,
+      "duration": 700.5,
+      "distance": 5870.2
+    },
+    {
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [10.1815, 36.8065],
+          [10.2000, 36.8100],
+          [10.2120, 36.8250],
+          [10.2150, 36.8450]
+        ]
+      },
+      "legs": [
+        {
+          "steps": [],
+          "summary": "",
+          "weight": 745.0,
+          "duration": 745.0,
+          "distance": 6410.9
+        }
+      ],
+      "weight_name": "routability",
+      "weight": 745.0,
+      "duration": 745.0,
+      "distance": 6410.9
+    }
+  ],
+  "waypoints": [
+    {"hint": "", "distance": 4.2, "name": "", "location": [10.1815, 36.8065]},
+    {"hint": "", "distance": 3.1, "name": "", "location": [10.2150, 36.8450]}
+  ]
+}

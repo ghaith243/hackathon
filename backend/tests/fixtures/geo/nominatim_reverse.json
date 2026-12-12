@@ -1,0 +1,25 @@
+{
+  "place_id": 200001,
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "osm_type": "way",
+  "osm_id": 5000001,
+  "lat": "36.8065000",
+  "lon": "10.1815000",
+  "category": "highway",
+  "type": "residential",
+  "place_rank": 26,
+  "importance": 0.0,
+  "addresstype": "road",
+  "name": "Rue Fictive",
+  "display_name": "Rue Fictive, Quartier Imaginaire, Tunis, Gouvernorat de Tunis, 1000, Tunisie",
+  "address": {
+    "road": "Rue Fictive",
+    "suburb": "Quartier Imaginaire",
+    "city": "Tunis",
+    "state": "Gouvernorat de Tunis",
+    "postcode": "1000",
+    "country": "Tunisie",
+    "country_code": "tn"
+  },
+  "boundingbox": ["36.8060000", "36.8070000", "10.1810000", "10.1820000"]
+}

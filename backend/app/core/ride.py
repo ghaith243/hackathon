@@ -174,6 +174,11 @@ class Ride:
     planned_route: list[tuple[float, float]] = field(default_factory=list)  # (lat, lon) ; geo en tirera la géométrie
     driver_id: str | None = None
     pickup: Place | None = None  # point de prise en charge, renseigné À LA CRÉATION (None : inconnu)
+    # Itinéraires alternatifs (A-12) : rouler sur l'un d'eux n'est pas un écart. Distance et durée de l'itinéraire
+    # principal (None : inconnues) : elles alimentent le calcul du prix.
+    alternative_routes: list[list[tuple[float, float]]] = field(default_factory=list)
+    distance_km: float | None = None
+    duration_min: float | None = None
     # Sérialise les transitions d'une même course (cf. RideRegistry.transition).
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _state: State = field(default_factory=lambda: _STATES[RideState.REQUESTED], init=False, repr=False)
@@ -237,6 +242,9 @@ class RideRegistry:
         price_millimes: int,
         planned_route: Iterable[tuple[float, float]] = (),
         pickup: Place | None = None,
+        alternative_routes: Iterable[Iterable[tuple[float, float]]] = (),
+        distance_km: float | None = None,
+        duration_min: float | None = None,
     ) -> Ride:
         if ride_id in self._rides:
             raise DuplicateRide(f"La course {ride_id} existe déjà")
@@ -247,6 +255,9 @@ class RideRegistry:
             price_millimes=price_millimes,
             planned_route=list(planned_route),
             pickup=pickup,
+            alternative_routes=[list(alt) for alt in alternative_routes],
+            distance_km=distance_km,
+            duration_min=duration_min,
         )
         self._rides[ride_id] = ride
         return ride
@@ -282,6 +293,9 @@ class RideRegistry:
                 price_millimes=old.price_millimes,
                 planned_route=list(old.planned_route),
                 pickup=old.pickup,
+                alternative_routes=[list(alt) for alt in old.alternative_routes],
+                distance_km=old.distance_km,
+                duration_min=old.duration_min,
             )
             message = RideStateMessage(
                 state=RideState.REQUESTED, previous_state=previous, reason=reason, ts=at

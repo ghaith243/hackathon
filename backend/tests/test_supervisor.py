@@ -30,9 +30,11 @@ from app.core.events import (
 )
 from app.core.ride import RideRegistry
 from app.core.rooms import Connection, RoomManager
+from app.core.sharing import ShareMode, ShareSettings, SharingPolicy
 from app.geo.demo import DemoOptions
 from app.main import create_app, events_for_message
 from app.protocol import PassengerAnswer, Place, RideState, Role, VehiclePosition
+from app.safety.operator import OperatorChannel
 from app.safety.supervisor import (
     QUESTION_TEXT,
     Advice,
@@ -120,13 +122,28 @@ async def settle(turns: int = 60) -> None:
 
 
 class Env:
-    def __init__(self, *, advisor: GuardianAdvisor | None = None, config: SupervisorConfig | None = None, instant: bool = True):
+    def __init__(
+        self,
+        *,
+        advisor: GuardianAdvisor | None = None,
+        config: SupervisorConfig | None = None,
+        instant: bool = True,
+        sharing: SharingPolicy | None = None,
+        operator: OperatorChannel | None = None,
+    ):
         self.bus = EventBus()
+        self.sharing = sharing
+        self.operator = operator
         self.rooms = RoomManager()
         self.rides = RideRegistry(self.rooms, publish=self.bus.publish)
         self.sleep = FakeSleep()
         self.waiter = GatedWaiter(instant=instant)
-        self.sup = SafetySupervisor(self.bus, self.rooms, self.rides, config=config, advisor=advisor, sleep=self.sleep, waiter=self.waiter)
+        self.sup = SafetySupervisor(
+            self.bus, self.rooms, self.rides, config=config, advisor=advisor, sleep=self.sleep, waiter=self.waiter,
+            sharing=sharing, operator=operator,
+        )
+        if sharing is not None:
+            self.rooms.set_outbound_filter(lambda ride_id, role, message: sharing.allows(ride_id, role, message))
         self.sup.start()
         self.socks = {role: Sock() for role in Role}
         for role, sock in self.socks.items():
@@ -134,6 +151,11 @@ class Env:
 
     def types(self, role: Role) -> list[str]:
         return [m["type"] for m in self.socks[role].sent]
+
+    def disconnect(self, role: Role) -> None:
+        """Le téléphone de ce rôle n'est plus dans la salle (hors ligne)."""
+        for conn in self.rooms.connections(RIDE, role):
+            self.rooms.leave(conn)
 
     def of(self, role: Role, type_: str) -> list[dict]:
         return [m for m in self.socks[role].sent if m["type"] == type_]
@@ -364,23 +386,35 @@ async def test_shock_is_an_immediate_critical_alert():
 
 
 @async_test
-async def test_driver_and_operator_are_reported_as_not_deliverable_never_as_notified():
-    env = Env()
+async def test_without_operator_channel_the_last_link_is_reported_as_not_deliverable_never_as_notified():
+    env = Env()  # chauffeur connecté, mais aucun canal opérateur branché
     await env.emit(shock())
     (run,) = env.sup.runs(RIDE)
     outcome = await run.result()
-    assert outcome.notified == (Link.PASSENGER, Link.TRUSTED_CONTACT)
-    assert outcome.failed == (Link.DRIVER, Link.OPERATOR)
+    assert outcome.notified == (Link.PASSENGER, Link.DRIVER, Link.TRUSTED_CONTACT)
+    assert outcome.failed == (Link.OPERATOR,)
+    results = {t["tool"]: t["result"] for t in env.traces() if t["action"] == "notify"}
+    assert results["operator"].startswith("non livrable")
+    assert results["driver"] == "envoyé" and results["trusted_contact"] == "envoyé"
+    assert env.types(Role.DRIVER) == ["escalation_update"]  # le chauffeur est prévenu par le contrat
+
+
+@async_test
+async def test_an_offline_driver_is_reported_as_not_deliverable_never_as_notified():
+    env = Env()
+    env.disconnect(Role.DRIVER)
+    await env.emit(shock())
+    (run,) = env.sup.runs(RIDE)
+    outcome = await run.result()
+    assert Link.DRIVER in outcome.failed and Link.DRIVER not in outcome.notified
     results = {t["tool"]: t["result"] for t in env.traces() if t["action"] == "notify"}
     assert results["driver"].startswith("non livrable")
-    assert results["operator"].startswith("non livrable")
-    assert results["trusted_contact"] == "envoyé"
-    assert env.types(Role.DRIVER) == []  # et le chauffeur n'a vraiment rien reçu
 
 
 @async_test
 async def test_a_driver_that_cannot_be_reached_does_not_delay_the_chain():
     env = Env(instant=False)  # le temps ne passe pas : si le chauffeur était attendu, le proche ne serait jamais prévenu
+    env.disconnect(Role.DRIVER)
     await env.emit(deviation())
     env.sleep.fire(20.0)
     await settle()  # silence → alerte non verrouillée : passager sauté, chauffeur injoignable, proche prévenu
@@ -535,6 +569,7 @@ async def test_reset_forgets_facts_and_disarms_timers():
 @async_test
 async def test_notifications_of_an_escalation_started_before_a_reset_are_dropped():
     env = Env(instant=False)  # l'escalade attend : le proche (délai 60 s) est prévenu, puis l'opérateur ensuite
+    env.disconnect(Role.DRIVER)  # chauffeur hors ligne : la chaîne va tout de suite au proche
     await env.make_ride_in_progress()
     await env.emit(deviation())
     env.sleep.fire(20.0)  # silence → alerte non verrouillée → proche prévenu puis attente de T3
@@ -597,27 +632,35 @@ async def test_trace_goes_to_the_contact_only_and_explains_the_decision():
 
 
 @async_test
-async def test_driver_never_receives_anything_in_any_scenario():
+async def test_driver_never_receives_anything_on_a_silent_distress():
     env = Env()
-    for event in (deviation(), moving_away(), shock(), breakdown(), DistressReceivedEvent(ride_id=RIDE)):
-        await env.emit(event)
-    assert env.types(Role.DRIVER) == []
+    await env.emit(DistressReceivedEvent(ride_id=RIDE))
+    assert env.types(Role.DRIVER) == []  # le chauffeur ne doit pas apprendre qu'une alerte silencieuse a été lancée
+    assert env.types(Role.PASSENGER) == []
 
 
 @async_test
-async def test_passenger_only_receives_questions():
+async def test_driver_only_receives_escalation_updates():
     env = Env()
     for event in (deviation(), moving_away(), shock(), breakdown()):
         await env.emit(event)
-    assert set(env.types(Role.PASSENGER)) <= {"guardian_question"}
+    assert set(env.types(Role.DRIVER)) == {"escalation_update"}  # jamais la trace ni l'alerte du proche
 
 
 @async_test
-async def test_contact_only_receives_alerts_and_traces():
+async def test_passenger_only_receives_questions_and_escalation_updates():
+    env = Env()
+    for event in (deviation(), moving_away(), shock(), breakdown()):
+        await env.emit(event)
+    assert set(env.types(Role.PASSENGER)) <= {"guardian_question", "escalation_update"}
+
+
+@async_test
+async def test_contact_only_receives_alerts_updates_and_traces():
     env = Env()
     for event in (deviation(), moving_away(), shock()):
         await env.emit(event)
-    assert set(env.types(Role.TRUSTED_CONTACT)) <= {"trusted_alert", "agent_trace"}
+    assert set(env.types(Role.TRUSTED_CONTACT)) <= {"trusted_alert", "agent_trace", "escalation_update"}
 
 
 # --------------------------------------------------------------------------- #
@@ -723,7 +766,12 @@ def test_there_is_no_way_to_cancel_or_lower_anything():
     assert {f.name for f in dataclasses.fields(Advice)} == {"wording", "accelerate"}
     for forbidden in ("cancel", "abort", "stop", "close", "dismiss", "lower", "downgrade"):
         assert not any(forbidden in name.lower() for name in dir(EscalationRun) if not name.startswith("__"))
-        assert not any(forbidden in name.lower() for name in dir(SafetySupervisor) if not name.startswith("_") and name != "shutdown")
+        # `close_incident` est la clôture par l'OPÉRATEUR (humain) : aucune IA n'y a accès (cf. `Advice`).
+        assert not any(
+            forbidden in name.lower()
+            for name in dir(SafetySupervisor)
+            if not name.startswith("_") and name not in ("shutdown", "close_incident")
+        )
 
 
 @async_test

@@ -167,6 +167,23 @@ class DemoTrigger(_ClientMsg):
     scenario: Literal["deviation", "breakdown", "shock", "approach", "reset"]
 
 
+class ShareSettings(_ClientMsg):
+    """Réglage de partage du passager avec son proche de confiance (A-13). Appliqué par le serveur à CHAQUE
+    message destiné au proche. Jamais relayé à la salle."""
+
+    type: Literal["share_settings"] = "share_settings"
+    mode: Literal["always", "alert_only", "never"]
+    share_position: bool = True  # le proche voit-il la position du véhicule quand le partage est ouvert ?
+
+
+class EscalationAck(_ClientMsg):
+    """Accusé du chauffeur (N2) ou du proche (N3) à une `escalation_update` : « j'ai vu, je prends en charge ».
+    `false_alarm` : le proche signale une fausse alerte (information de trace, ne ferme rien de plus)."""
+
+    type: Literal["escalation_ack"] = "escalation_ack"
+    false_alarm: bool = False
+
+
 AnyClientMessage = Union[
     Join,
     Position,
@@ -177,6 +194,8 @@ AnyClientMessage = Union[
     PassengerAnswer,
     Distress,
     DemoTrigger,
+    ShareSettings,
+    EscalationAck,
 ]
 ClientMessage = Annotated[AnyClientMessage, Field(discriminator="type")]
 
@@ -248,7 +267,49 @@ class AgentTrace(_Strict):
     tool: Annotated[str, Field(max_length=100)] | None = None
     args: dict[str, Any] | None = None
     result: Annotated[str, Field(max_length=500)] | None = None
+    # Champs du journal des décisions (A-01b), tous optionnels : règle appliquée, outils, modèle, confirmation.
+    rule: Annotated[str, Field(max_length=100)] | None = None
+    tools: list[Annotated[str, Field(max_length=100)]] | None = None
+    model: Annotated[str, Field(max_length=100)] | None = None  # « aucun » pour une règle sans LLM
+    confirmation: Literal["requested", "granted", "refused", "not_applicable"] | None = None
     ts: AwareDatetime
+
+
+EscalationLevel = Literal["N1", "N2", "N3", "N4"]  # N1 passager, N2 chauffeur, N3 proche, N4 opérateur
+
+
+class EscalationUpdate(_Strict):
+    """État de l'escalade de sûreté, envoyé au maillon prévenu (passager N1, chauffeur N2, proche N3).
+    `status` = `closed` : l'incident est clos (clôture par l'opérateur)."""
+
+    type: Literal["escalation_update"] = "escalation_update"
+    level: EscalationLevel
+    status: Literal["open", "closed"] = "open"
+    reason: Annotated[str, Field(max_length=300)]
+    mode: Literal["normal", "degraded"]  # degraded : pas d'avis du gardien (LLM) à temps, minuteries seules
+    ts: AwareDatetime
+
+
+class LastMeterGuidance(_Strict):
+    """Guidage du dernier mètre, au passager et au chauffeur (le contenu est calculé par du code ou par l'agent)."""
+
+    type: Literal["last_meter_guidance"] = "last_meter_guidance"
+    distance_m: Annotated[float, Field(ge=0)]
+    direction: Literal["ahead", "behind", "left", "right"] | None = None
+    landmark: Annotated[str, Field(max_length=120)] | None = None
+    sound_code: Annotated[str, Field(max_length=40)] | None = None
+    ts: AwareDatetime
+
+
+class ActionConfirmationRequest(_Strict):
+    """Demande de confirmation d'une action gardée (commander, annuler…). Le passager répond par `ride_confirm`
+    dont `proposal_id` est ce `request_id`. Sans réponse avant `expires_at`, rien n'est exécuté."""
+
+    type: Literal["action_confirmation_request"] = "action_confirmation_request"
+    request_id: Ident
+    action: Annotated[str, Field(min_length=1, max_length=60)]
+    summary: Annotated[str, Field(min_length=1, max_length=300)]
+    expires_at: AwareDatetime
 
 
 ErrorCode = Literal[
@@ -278,6 +339,9 @@ ServerMessage = Annotated[
         GuardianQuestion,
         TrustedAlert,
         AgentTrace,
+        EscalationUpdate,
+        LastMeterGuidance,
+        ActionConfirmationRequest,
         ErrorMessage,
     ],
     Field(discriminator="type"),
@@ -297,6 +361,8 @@ ROLE_PERMISSIONS: dict[str, frozenset[Role]] = {
     "passenger_answer": frozenset({Role.PASSENGER}),
     "distress": frozenset({Role.PASSENGER}),
     "driver_declaration": frozenset({Role.DRIVER}),
+    "share_settings": frozenset({Role.PASSENGER}),
+    "escalation_ack": frozenset({Role.DRIVER, Role.TRUSTED_CONTACT}),
     "demo_trigger": _ALL,  # l'écran de démo peut être tenu par n'importe quel rôle
 }
 
