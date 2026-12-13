@@ -36,8 +36,13 @@ def decide(
         intent = "cancel"
     elif request.negation and intent != "cancel":
         intent = "other"
-    elif rules_only:
-        intent = "ask_info" if request.information_hint else "book_ride" if request.ride_hint else "other"
+    elif rules_only or degraded:
+        # Sans tirage LLM (mode règles, ou Gemini en panne / quota épuisé) : l'intention vient des indices des règles.
+        # Sans cela, une panne de Gemini empêchait toute commande (« reformulez ») alors que les règles suffisent.
+        # En mode dégradé seulement, un lieu reconnu dit seul (« Clinique Pasteur ») vaut demande de course : c'est la
+        # façon la plus courante de répondre « où allez-vous ? ». Le mode règles (mesures de C) reste inchangé.
+        ride = request.ride_hint or (degraded and not rules_only and bool(candidates))
+        intent = "ask_info" if request.information_hint else "book_ride" if ride else "other"
 
     margin = candidates[0].margin if candidates else 0.0
     options = [candidate.place_id for candidate in candidates[:3]]
@@ -46,8 +51,9 @@ def decide(
         return Decision(decision="no_ride", options=[], reason="Refus ou annulation détecté.", **common)
     if not options or intent in {"ask_info", "other"}:
         return Decision(decision="reformulate", options=[], reason="Pas de destination crédible ou demande hors réservation.", **common)
+    # Mode dégradé = mode règles : la marge seule décide (mesuré 15/15 par C). Le passager confirme toujours.
     if intent == "book_ride" and margin > margin_threshold and (
-        rules_only or (votes == SAMPLES and destination == options[0])
+        rules_only or degraded or (votes == SAMPLES and destination == options[0])
     ):
         return Decision(decision="propose", destination_id=options[0], options=options[:1],
                         reason="La destination en tête dépasse le seuil de marge.", **common)

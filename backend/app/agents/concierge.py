@@ -70,6 +70,12 @@ class Concierge:
         self._registry = registry
         self._trace = trace
 
+    @property
+    def registry(self) -> ToolRegistry:
+        """Registre des outils du concierge. Le copilote du proche DOIT utiliser le même : il prépare la course avec
+        ces outils (droits par agent : il n'a jamais `create_ride`), et ses propositions vivent dans la même session."""
+        return self._registry
+
     async def handle(self, job: Job) -> None:
         ctx = ToolContext(course_id=job.course_id, agent="concierge")
         if job.sender_role != "passenger":

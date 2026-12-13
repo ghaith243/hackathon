@@ -318,7 +318,10 @@ def build_orchestration(
     pool["last_meter"] = agents.last_meter
     if concierge is not None:
         pool["concierge"] = concierge
-        copilot_registry = ToolRegistry(journal=agents.journal, trace=agents.trace)
+        # MÊME registre que le concierge : le copilote prépare la course avec ses outils (comprendre_demande,
+        # search_place, estimate_price, assign_driver, propose_ride). Un registre à part n'avait que `tell_relative` :
+        # « Outil inconnu : comprendre_demande ». Les droits par agent restent : jamais `create_ride` pour le copilote.
+        copilot_registry = concierge.registry
         copilot = RelativeCopilot(
             registry=copilot_registry, toolbox=concierge.toolbox, relative=RoomRelativeOutbox(rooms), trace=agents.trace
         )

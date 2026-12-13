@@ -227,7 +227,32 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
         except Exception:  # noqa: BLE001 — le relais à la salle ne dépend pas du bus
             logger.exception("publication de %s en échec (ride=%s)", event.type, conn.ride_id)
     if relay:
+        await _relay(ctx, conn, msg)
+
+
+def _relay_roles(conn: Connection, msg: AnyClientMessage) -> frozenset[Role] | None:
+    """Qui peut recevoir la copie d'un message client. None = toute la salle (comportement d'origine).
+
+    - Texte libre du PROCHE : il s'adresse au copilote, jamais relayé (ni au passager, ni au chauffeur).
+    - Réponse du PASSAGER à une question (bouton ou voix avec `reply_to`) : jamais au chauffeur. Si le danger vient
+      de lui, il ne doit pas apprendre que le passager a demandé de l'aide. Le proche la reçoit (filtre de partage).
+    """
+    if conn.role == Role.TRUSTED_CONTACT and isinstance(msg, UserRequest):
+        return frozenset()
+    if conn.role == Role.PASSENGER and (
+        isinstance(msg, PassengerAnswer) or (isinstance(msg, UserRequest) and msg.reply_to is not None)
+    ):
+        return frozenset({Role.TRUSTED_CONTACT})
+    return None
+
+
+async def _relay(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+    roles = _relay_roles(conn, msg)
+    if roles is None:
         await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
+        return
+    for role in roles:
+        await ctx.rooms.send_to_role(conn.ride_id, role, msg, exclude=conn)
 
 
 async def _route_to_agents(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
