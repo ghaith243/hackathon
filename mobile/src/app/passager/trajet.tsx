@@ -24,12 +24,14 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown, FadeOut } from 'react-native-reanimated';
 
 import { DISTRESS_TAPS } from '@/a11y/gestures';
+import { useDemoRoute } from '@/chauffeur/route';
+import { TripMap } from '@/chauffeur/TripMap';
 import { AppText } from '@/components/ui/AppText';
 import { EmergencyHold } from '@/components/EmergencyHold';
 import { type SurfaceAction, VoiceSurface } from '@/components/VoiceSurface';
 import { distanceM, type LatLon } from '@/geo';
 import type { VehiclePosition } from '@/protocol';
-import { type PendingGuardianQuestion, useRideStore } from '@/store/rideStore';
+import { ON_TRIP, type PendingGuardianQuestion, useRideStore } from '@/store/rideStore';
 import { colors, displaySize, fonts, fontSize, MIN_TOUCH, radius, spacing } from '@/theme';
 import { say } from '@/voice/answers';
 import { sayText } from '@/voice/speaker';
@@ -88,6 +90,7 @@ export default function TripScreen() {
   const rideState = useRideStore((s) => s.rideState);
   const dropoff = useRideStore((s) => s.acceptedDropoff);
   const vehicle = useRideStore((s) => s.vehicle);
+  const route = useDemoRoute();
   const question = useRideStore((s) => s.guardianQuestion);
   const secondsLeft = useSecondsLeft(question);
   const read = useQuestionRead(question);
@@ -121,7 +124,7 @@ export default function TripScreen() {
 
   // Arrivée (ou course annulée) : retour à l'accueil.
   useEffect(() => {
-    if (rideState && rideState !== 'in_progress' && focused && router.canGoBack()) router.back();
+    if (rideState && !ON_TRIP.has(rideState) && focused && router.canGoBack()) router.back();
   }, [rideState, focused]);
 
   const repeat = () => {
@@ -196,9 +199,13 @@ export default function TripScreen() {
       compact
       help={open ? 'Toucher : oui · Deux touchers : non' : 'Maintenir : parler · Toucher : répéter'}
       overlay={overlay}>
-      <AppText variant="caption" style={styles.kicker}>
-        TRAJET EN COURS
-      </AppText>
+      <View
+        style={styles.routeStatus}
+        accessible
+        accessibilityLiveRegion="assertive"
+        accessibilityLabel="En route. Course en cours avec le chauffeur.">
+        <AppText variant="caption" style={styles.kicker}>EN ROUTE · TRAJET EN COURS</AppText>
+      </View>
       <AppText variant="title" accessibilityRole="header" numberOfLines={2} style={styles.destination}>
         {dropoff?.label ?? 'Votre destination'}
       </AppText>
@@ -227,12 +234,23 @@ export default function TripScreen() {
           </AppText>
         </View>
       )}
+      {route ? (
+        <TripMap route={route} car={vehicle} label={`Carte du trajet vers ${dropoff?.label ?? 'votre destination'}`} />
+      ) : null}
     </VoiceSurface>
   );
 }
 
 const styles = StyleSheet.create({
   kicker: { color: colors.accent, letterSpacing: 1.5 },
+  routeStatus: {
+    minHeight: 44,
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.success,
+    paddingHorizontal: spacing.md,
+  },
   destination: { color: colors.text },
   eta: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
   etaNumber: { fontFamily: fonts.display, fontSize: displaySize.number, lineHeight: 104, color: colors.ice },

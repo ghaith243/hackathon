@@ -19,7 +19,7 @@ import { VoiceSurface } from '@/components/VoiceSurface';
 import { distanceM } from '@/geo';
 import { RIDE_STATE_LABELS } from '@/labels';
 import { DEMO_PICKUP } from '@/pending-contract';
-import { type RideStore, useRideStore, WAITING_FOR_CAR } from '@/store/rideStore';
+import { ON_TRIP, type RideStore, useRideStore, WAITING_FOR_CAR } from '@/store/rideStore';
 import { colors, fonts, fontSize, spacing } from '@/theme';
 import { say } from '@/voice/answers';
 
@@ -59,7 +59,8 @@ export default function PassengerHomeScreen() {
   useEffect(() => {
     // Déjà à bord (reconnexion en plein trajet) : l'écran de trajet parle, pas l'accueil.
     const timer = setTimeout(() => {
-      if (useRideStore.getState().rideState !== 'in_progress') say(WELCOME, false);
+      const state = useRideStore.getState().rideState;
+      if (!state || !ON_TRIP.has(state)) say(WELCOME, false);
     }, WELCOME_DELAY_MS);
     return () => clearTimeout(timer);
   }, []);
@@ -97,7 +98,7 @@ export default function PassengerHomeScreen() {
   // À bord : l'écran de trajet (vérifications du gardien, code de détresse). Tant que l'accueil est au premier
   // plan pendant le trajet, on y retourne : une navigation perdue (états qui défilent vite) se rattrape seule.
   useEffect(() => {
-    if (rideState === 'in_progress' && focused) router.push('/passager/trajet');
+    if (rideState && ON_TRIP.has(rideState) && focused) router.push('/passager/trajet');
   }, [rideState, focused]);
 
   const stateLabel = rideState ? RIDE_STATE_LABELS[rideState] : 'Connexion au serveur';

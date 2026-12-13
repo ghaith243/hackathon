@@ -59,8 +59,8 @@ def _decode(audio: bytes, extension: str) -> bytes:
             if duration > MAX_AUDIO_SECONDS:
                 raise AudioError("L’enregistrement est limité à 30 secondes.", 413)
         # Sortie fichier : le WAV reçoit ainsi une taille PCM réelle dans son en-tête.
-        output = Path(directory) / "clip.wav"
-        _command(["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
+        output = Path(directory) / "decoded.wav"
+        _command(["ffmpeg", "-y", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
                   "-i", str(source), "-map", "0:a:0", "-t", "31", "-ac", "1", "-ar", "16000",
                   "-c:a", "pcm_s16le", str(output)])
         wav = output.read_bytes()

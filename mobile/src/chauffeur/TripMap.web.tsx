@@ -1,45 +1,36 @@
 /**
- * Version navigateur de la carte du trajet : react-native-maps ne fonctionne pas sur le web. On montre l'avancée
- * sur l'itinéraire (barre) et la distance restante ; la vraie carte OpenStreetMap est dans la salle de contrôle.
+ * Carte du trajet dans le navigateur : react-native-maps ne fonctionne pas sur le web, on intègre donc la carte
+ * OpenStreetMap du serveur (page /salle en mode « carte seule », Leaflet), qui suit la voiture en direct.
  */
 
-import { StyleSheet, Text, View } from 'react-native';
+import { createElement } from 'react';
+import { StyleSheet, View } from 'react-native';
 
-import { ProgressBar } from '@/chauffeur/motion';
 import type { DemoRoute } from '@/chauffeur/route';
-import { driverColors, radius, spacing } from '@/chauffeur/theme';
-import { distanceM, type LatLon } from '@/geo';
+import { driverColors, radius } from '@/chauffeur/theme';
+import { DEMO_COURSE_ID, httpBaseFromWs, resolveBackendUrl } from '@/config';
+import type { LatLon } from '@/geo';
 
-function routeLength(points: LatLon[]): number {
-  let total = 0;
-  for (let i = 1; i < points.length; i += 1) total += distanceM(points[i - 1], points[i]);
-  return total;
-}
+const MAP_HEIGHT = 300;
 
-export function TripMap({ route, car, label }: { route: DemoRoute; car: LatLon | null; label: string }) {
-  const total = routeLength(route.planned) || 1;
-  const left = car ? distanceM(car, route.destination) : total;
-  const done = Math.max(0, Math.min(1, 1 - left / total));
+// `route` et `car` gardent la même signature que la version téléphone ; la page du serveur les lit elle-même.
+export function TripMap({ label }: { route: DemoRoute; car: LatLon | null; label: string }) {
+  const backend = resolveBackendUrl();
+  if (!backend.ok) return null;
+  const src = `${httpBaseFromWs(backend.url)}/salle?carte=1&ride=${encodeURIComponent(DEMO_COURSE_ID)}`;
   return (
-    <View style={styles.card} accessible accessibilityLabel={label}>
-      <Text style={styles.title}>Itinéraire</Text>
-      <ProgressBar value={done} />
-      <Text style={styles.text}>
-        Encore {left >= 1000 ? `${(left / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(left)} m`}
-      </Text>
+    <View style={styles.frame} accessible accessibilityRole="image" accessibilityLabel={label}>
+      {createElement('iframe', { src, title: label, style: { border: 0, width: '100%', height: '100%' } })}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    gap: spacing.sm,
-    padding: spacing.md,
+  frame: {
+    height: MAP_HEIGHT,
     borderRadius: radius.lg,
+    overflow: 'hidden',
     borderWidth: 1,
     borderColor: driverColors.accent,
-    backgroundColor: driverColors.surface,
   },
-  title: { color: driverColors.text, fontSize: 18, fontWeight: '700' },
-  text: { color: driverColors.text, fontSize: 22, fontWeight: '700' },
 });

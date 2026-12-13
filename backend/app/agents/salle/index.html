@@ -50,6 +50,10 @@
   .b-shock { background: #7e22ce; } .b-reset { background: #475569; } .b-ai { background: #0e7490; } .b-ai.off { background: #991b1b; }
   .legend { display: flex; gap: 14px; align-items: center; color: var(--muted); font-size: 13px; margin-left: auto; }
   .sw { display: inline-block; width: 22px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+  /* ?carte=1 : la carte seule (intégrée dans l'appli : chauffeur, passager, proche) */
+  body.carte { grid-template-rows: 1fr; }
+  body.carte header, body.carte #chain, body.carte #side, body.carte footer { display: none; }
+  body.carte main { grid-template-columns: 1fr; }
   .car { font-size: 26px; line-height: 26px; text-align: center; filter: drop-shadow(0 0 4px #000); }
 </style>
 </head>
@@ -98,6 +102,10 @@
 
 <script>
 "use strict";
+const PARAMS = new URLSearchParams(location.search);
+const CARTE = PARAMS.has("carte"); // carte seule, sans boutons ni journal
+if (CARTE) document.body.classList.add("carte");
+if (PARAMS.get("ride")) document.getElementById("ride").value = PARAMS.get("ride");
 const HTTP = location.origin;
 const WS_URL = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
 const OFF_ROUTE_M = 120; // affichage seulement : la vraie détection est faite par le moniteur du serveur (A-06)
@@ -268,12 +276,12 @@ const sockets = [];
 function connectAll() {
   for (const s of sockets.splice(0)) s.close();
   let open = 0;
-  for (const role of ["driver", "trusted_contact"]) {
+  for (const role of CARTE ? ["trusted_contact"] : ["driver", "trusted_contact"]) {
     const ws = new WebSocket(WS_URL);
     sockets.push(ws);
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: "join", protocol_version: 1, course_id: rideId(), role, user_id: `salle-${role}`, display_name: "Salle de contrôle" }));
-      open += 1; setConn(open === 2);
+      open += 1; setConn(open === (CARTE ? 1 : 2));
     };
     ws.onmessage = (e) => { try { onMessage(JSON.parse(e.data)); } catch (err) { console.error(err); } };
     ws.onclose = () => { open = Math.max(0, open - 1); setConn(false); if (sockets.includes(ws)) setTimeout(connectAll, 2000); };
@@ -302,7 +310,7 @@ async function poll() {
     if (incidents.some((i) => i.ride_id === rideId())) light("N4");
   } catch (err) { console.error(err); }
 }
-setInterval(poll, 2000);
+if (!CARTE) setInterval(poll, 2000);
 
 // ------------------------------------------------------------------ boutons
 for (const b of document.querySelectorAll("button[data-scenario]")) {
@@ -333,7 +341,7 @@ $("ride").addEventListener("change", () => { resetChain(); $("log").innerHTML = 
 
 drawRoutes().catch((e) => log("orchestrator", "Trajets illisibles", String(e)));
 connectAll();
-poll();
+if (!CARTE) poll();
 </script>
 </body>
 </html>

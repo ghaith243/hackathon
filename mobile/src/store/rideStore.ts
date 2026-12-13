@@ -33,6 +33,12 @@ export const WAITING_FOR_CAR: ReadonlySet<RideState> = new Set<RideState>([
   'driver_arrived',
 ]);
 
+/** Course commencée dès que la passagère est à bord, jusqu'à l'arrivée finale. */
+export const ON_TRIP: ReadonlySet<RideState> = new Set<RideState>([
+  'picked_up',
+  'in_progress',
+]);
+
 const MAX_ALERTS = 50;
 const MAX_TRACES = 200;
 

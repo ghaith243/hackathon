@@ -21,7 +21,7 @@ import { AppText } from '@/components/ui/AppText';
 import { BigButton } from '@/components/ui/BigButton';
 import { getContactToken, onIdentityChange } from '@/identity';
 import { RIDE_STATE_LABELS } from '@/labels';
-import { useRideStore } from '@/store/rideStore';
+import { ON_TRIP, useRideStore } from '@/store/rideStore';
 import { colors, fonts, fontSize, MIN_TOUCH, radius, spacing } from '@/theme';
 import { rideSocket } from '@/ws/client';
 import { cleanCode, dropRevokedLink, fetchActiveRides, joinLinkedRide, leaveLink, pairWithCode } from '@/ws/pairing';
@@ -171,7 +171,9 @@ export default function TrustedContactScreen() {
             Vous suivez le trajet
           </AppText>
           <AppText variant="body" accessibilityLiveRegion="polite">
-            Course : {rideState ? RIDE_STATE_LABELS[rideState] : 'en attente'}
+            {rideState && ON_TRIP.has(rideState)
+              ? 'EN ROUTE · Course en cours'
+              : `Course : ${rideState ? RIDE_STATE_LABELS[rideState] : 'en attente'}`}
           </AppText>
 
           <AppText variant="bodyBold" accessibilityRole="header">
