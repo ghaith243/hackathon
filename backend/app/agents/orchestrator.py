@@ -170,6 +170,9 @@ class Orchestrator:
         """Attend la fin de tous les agents lancés (tests, arrêt propre)."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # Sans ce `sleep(0)`, le callback qui retire la tâche terminée de `_tasks` n'a jamais son tour et la boucle
+            # tourne à vide pour toujours (Python 3.13). Même défaut déjà corrigé dans `EventBus.drain` (core/events.py).
+            await asyncio.sleep(0)
 
     # ------------------------------------------------------------------ #
     # Urgence

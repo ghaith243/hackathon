@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import os
+from collections.abc import Mapping
 
 from fastapi import FastAPI, Header, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +30,9 @@ from .core.events import (
 )
 from .core.escalation import Link
 from .core.ride import RideRegistry, UnknownRide
+from .assembly import ORCHESTRATED_MESSAGE_TYPES, Orchestration, build_orchestration
+from .agents.llm.base import LLMClient
+from .agents.orchestrator import Worker
 from .core.envfile import load_env_file
 from .core.pg_store import open_store
 from .core.rooms import Connection, RoomManager
@@ -158,6 +162,7 @@ class AppContext:
     operator: OperatorChannel | None = None  # file d'incidents de l'opérateur humain (N4)
     live_geo: LiveGeo | None = None  # positions d'un vrai téléphone de chauffeur : filtre GPS puis moniteur d'écart
     platform: SimulatorPlatform | None = None  # toute commande de course passe par une plateforme (A-13)
+    orchestration: Orchestration | None = None  # orchestrateur des agents (None : agents désactivés)
 
 
 def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: float) -> list[Event]:
@@ -206,6 +211,20 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
         except Exception:  # noqa: BLE001 — le relais à la salle ne dépend pas du bus
             logger.exception("publication de %s en échec (ride=%s)", event.type, conn.ride_id)
     await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
+    await _route_to_agents(ctx, conn, msg)
+
+
+async def _route_to_agents(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+    """Donne à l'orchestrateur les messages qu'il sait router. Avec le RÔLE DE LA CONNEXION, jamais celui déclaré.
+
+    Il lance l'agent dans sa propre tâche : on n'attend rien ici, le WebSocket n'est jamais bloqué par un agent ou un LLM.
+    Un échec est journalisé et ne coupe ni le relais ni la connexion."""
+    if ctx.orchestration is None or msg.type not in ORCHESTRATED_MESSAGE_TYPES:
+        return
+    try:
+        await ctx.orchestration.orchestrator.handle_message(conn.ride_id, conn.role.value, msg)
+    except Exception:  # noqa: BLE001
+        logger.exception("orchestrateur en échec (ride=%s, %s)", conn.ride_id, msg.type)
 
 
 def _close_answered_question(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
@@ -406,6 +425,9 @@ def create_app(
     safety: bool = True,
     settings: SafetySettings | None = None,
     store: Store | None = None,
+    agents: bool = False,
+    llm: LLMClient | None = None,
+    workers: Mapping[str, Worker] | None = None,
 ) -> FastAPI:
     """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn.
 
@@ -415,6 +437,9 @@ def create_app(
     s'il est donné, prime sur le fichier (les tests s'en servent).
     `store` : persistance (PostgreSQL via `open_store()` pour l'application réelle). Par défaut AUCUNE : les tests et
     les usages simples restent en mémoire et ne touchent jamais une base par accident.
+    `agents` : branche l'orchestrateur (routage des messages et des événements vers les agents de B). Désactivé par
+    défaut (les tests) ; l'application réelle l'active (RAFIK_AGENTS=0 pour le couper). `llm` et `workers` remplacent
+    le LLM de l'environnement et les coquilles d'agents (tests, vrais agents de B).
     """
     settings = settings if settings is not None else load_settings()
     if shock_threshold_g is None:
@@ -443,6 +468,10 @@ def create_app(
         ctx.demos = DemoController(
             rooms, rides, bus.publish, _make_injector(ctx), demo, approach=ctx.approach, monitor_config=settings.monitor
         )
+    if agents:
+        ctx.orchestration = build_orchestration(
+            rooms=rooms, bus=bus, help_keywords=settings.help_keywords, llm=llm, workers=workers
+        )
     if safety:
         ctx.safety = SafetySupervisor(
             bus, rooms, rides, config=settings.supervisor, sharing=ctx.sharing, operator=ctx.operator
@@ -454,6 +483,8 @@ def create_app(
         yield
         if ctx.demos is not None:
             await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
+        if ctx.orchestration is not None:
+            await ctx.orchestration.orchestrator.drain()  # les agents en cours finissent avant l'arrêt
         if ctx.safety is not None:
             await ctx.safety.shutdown()
         if store is not None:
@@ -463,6 +494,7 @@ def create_app(
     app = FastAPI(title="Rafik backend", lifespan=lifespan)
     app.state.rooms, app.state.bus, app.state.rides, app.state.demos = rooms, bus, rides, ctx.demos
     app.state.safety, app.state.store = ctx.safety, store
+    app.state.orchestrator = None if ctx.orchestration is None else ctx.orchestration.orchestrator
     app.state.sharing, app.state.operator, app.state.platform = ctx.sharing, ctx.operator, ctx.platform
     app.state.live_geo, app.state.settings = ctx.live_geo, settings
 
@@ -523,6 +555,6 @@ def __getattr__(name: str):
     if name == "app":
         if _app is None:
             load_env_file()
-            _app = create_app(store=open_store())
+            _app = create_app(store=open_store(), agents=os.environ.get("RAFIK_AGENTS", "1").strip() != "0")
         return _app
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
