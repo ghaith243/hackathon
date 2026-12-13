@@ -231,7 +231,8 @@ def test_moving_away_is_published_after_five_consecutive_increases():
     assert isinstance(e, DestinationMovingAwayEvent)
     assert e.consecutive_positions == 5
     assert e.delta_m == pytest.approx(75, abs=1)  # hausse TOTALE sur la série
-    assert e.distance_to_destination_m == pytest.approx(haversine_m(at_east(1000 - 75), EAST_END), abs=1.5)
+    # Référence sphérique (haversine) ; le moniteur mesure en UTM (ellipsoïde), plus juste : jusqu'à ≈ 0,3 % d'écart.
+    assert e.distance_to_destination_m == pytest.approx(haversine_m(at_east(1000 - 75), EAST_END), rel=0.004)
     assert (e.lat, e.lon) == at_east(1000 - 75)
 
 
@@ -312,7 +313,7 @@ def test_prolonged_stop_is_published_at_three_minutes_with_facts_for_the_guardia
     assert isinstance(e, ProlongedStopEvent)
     assert e.stopped_for_s == 180.0
     assert (e.lat, e.lon) == STOP_POS
-    assert e.distance_to_destination_m == pytest.approx(haversine_m(STOP_POS, EAST_END), abs=2)
+    assert e.distance_to_destination_m == pytest.approx(haversine_m(STOP_POS, EAST_END), rel=0.004)  # cf. UTM vs sphère
     assert e.at == T0 + timedelta(seconds=180)
 
 

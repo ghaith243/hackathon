@@ -8,6 +8,7 @@ avec de fausses sockets et une fausse horloge (aucun test n'attend réellement).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import datetime, timezone
 
@@ -17,6 +18,10 @@ from fastapi.testclient import TestClient
 from app.core.ride import RideRegistry
 from app.core.rooms import DEFAULT_MAX_OPEN_ALERTS, Connection, RoomManager
 from app.main import create_app
+from app.safety.config import load_settings
+
+# Ces tests couvrent le relais et la reprise, pas le contrôle du partage (test_sharing.py) : le proche voit la course.
+SHARE_ALL = dataclasses.replace(load_settings(), default_share_mode="always")
 from app.protocol import (
     Choice,
     GuardianQuestion,
@@ -96,7 +101,7 @@ def resume(rooms: RoomManager, role: Role, ride_id: str = "r1") -> list:
 
 @pytest.fixture
 def client():
-    with TestClient(create_app()) as c:
+    with TestClient(create_app(settings=SHARE_ALL)) as c:
         c.sessions = []  # sessions WebSocket ouvertes par le test : fermées avant l'arrêt de l'application
         yield c
         for session in c.sessions:

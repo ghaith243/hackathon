@@ -176,8 +176,11 @@ class Env:
         traces = self.of(Role.TRUSTED_CONTACT, "agent_trace")
         return [t.get("result") or "" for t in traces if t["agent"] == "guardian" and t["action"] == action]
 
-    def nothing_for_the_driver(self) -> bool:
-        return all(m["type"] == "vehicle_position" for m in self.socks[Role.DRIVER].sent)
+    def nothing_for_the_driver(self, *, escalation_call: bool = False) -> bool:
+        """Rien du gardien vers le chauffeur. `escalation_call` : l'appel N2 de la chaîne de A (escalation_update,
+        contrat A-01b) est permis — jamais pour une détresse silencieuse."""
+        allowed = {"vehicle_position", "escalation_update"} if escalation_call else {"vehicle_position"}
+        return all(m["type"] in allowed for m in self.socks[Role.DRIVER].sent)
 
     async def close(self) -> None:
         await self.guardian.aclose()
@@ -222,8 +225,8 @@ async def test_ca_va_while_the_car_moves_away_keeps_the_alert_open() -> None:
     # Le gardien continue de surveiller, sans jamais fermer l'alerte.
     assert env.guardian_traces("watch")
     assert not any("ferm" in t for t in env.guardian_traces("watch"))
-    # Le chauffeur ne voit rien passer : ni la question, ni l'alerte, ni la trace.
-    assert env.nothing_for_the_driver()
+    # Le chauffeur ne voit rien du gardien : ni la question, ni l'alerte, ni la trace (seulement l'appel N2 de A).
+    assert env.nothing_for_the_driver(escalation_call=True)
     await env.close()
 
 

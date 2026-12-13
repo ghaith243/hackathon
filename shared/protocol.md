@@ -56,6 +56,8 @@ Endpoint : `ws://<hôte>:8000/ws`
 | `ride_confirm`, `passenger_answer` | ✅ | ❌ | ❌ |
 | `driver_declaration` | ❌ | ✅ | ❌ |
 | `distress` | ✅ | ❌ | ❌ |
+| `share_settings` | ✅ | ❌ | ❌ |
+| `escalation_ack` | ❌ | ✅ | ✅ |
 | `demo_trigger` | ✅ | ✅ | ✅ |
 
 ---
@@ -169,6 +171,36 @@ réception dans la v1 : le téléphone du passager ne reçoit rien en retour.
 ```json
 {"type": "distress"}
 {"type": "distress", "lat": 36.8065, "lon": 10.1815}
+```
+
+### `share_settings` — réglage de partage avec le proche (ajout A-01b)
+
+Réservé au **passager**. Le serveur applique ce choix à **chaque message destiné au proche de confiance** (position,
+état de la course, alertes, trace) et ne relaie jamais ce message. Réglage par défaut : `RAFIK_SHARE_DEFAULT`
+(sinon `config/safety.json`, `alert_only`).
+
+| Champ | Type | |
+|---|---|---|
+| `mode` | `"always"` \| `"alert_only"` \| `"never"` | `always` : le proche suit le trajet ; `alert_only` : il ne reçoit rien tant qu'aucune alerte n'est ouverte ; `never` : il ne reçoit rien du tout, l'escalade passe alors du chauffeur (N2) directement à l'opérateur (N4) |
+| `share_position` | booléen, défaut `true` | le proche voit-il la position du véhicule quand le partage est ouvert ? |
+
+```json
+{"type": "share_settings", "mode": "alert_only", "share_position": true}
+```
+
+### `escalation_ack` — accusé du chauffeur ou du proche (ajout A-01b)
+
+Réservé au **chauffeur** (réponse à l'appel N2) et au **proche** (réponse à l'alerte N3). Le serveur le transmet au
+superviseur de sûreté, qui ne le relaie pas. Un accusé du chauffeur ne clôt jamais une situation « verrouillée »
+(éloignement, choc, détresse) ; celui du proche, oui.
+
+| Champ | Type | |
+|---|---|---|
+| `false_alarm` | booléen, défaut `false` | le proche signale une fausse alerte (information de trace) |
+
+```json
+{"type": "escalation_ack"}
+{"type": "escalation_ack", "false_alarm": true}
 ```
 
 ### `demo_trigger` — déclencher un scénario de démo
@@ -319,10 +351,64 @@ Reflet du journal (Command) : chaque action d'agent y est écrite.
 | `tool` | chaîne ≤ 100 | optionnel : outil Pydantic appelé |
 | `args` | objet | optionnel, arguments de l'outil |
 | `result` | chaîne ≤ 500 | optionnel |
+| `rule` | chaîne ≤ 100 | optionnel (A-01b) : règle appliquée |
+| `tools` | liste de chaînes | optionnel (A-01b) : outils appelés |
+| `model` | chaîne ≤ 100 | optionnel (A-01b) : modèle utilisé, « aucun » pour une règle sans LLM |
+| `confirmation` | `"requested"` \| `"granted"` \| `"refused"` \| `"not_applicable"` | optionnel (A-01b) |
 | `ts` | horodatage | |
 
 ```json
 {"type": "agent_trace", "agent": "guardian", "action": "tool_call", "tool": "ask_passenger", "args": {"question_id": "q-17"}, "result": "sent", "ts": "2026-12-13T09:50:12Z"}
+```
+
+### `escalation_update` — état de l'escalade de sûreté (ajout A-01b)
+
+Envoyé au maillon prévenu : passager (N1, question vocale), chauffeur (N2, appel audio), proche (N3, alerte et
+position, **sous réserve de `share_settings`**). L'opérateur humain (N4) est joint par l'API `/operator/…`, pas par ce
+message. Une alerte silencieuse (`distress`) n'est jamais envoyée au passager ni au chauffeur.
+
+| Champ | Type | |
+|---|---|---|
+| `level` | `"N1"` \| `"N2"` \| `"N3"` \| `"N4"` | maillon de la chaîne |
+| `status` | `"open"` \| `"closed"`, défaut `open` | `closed` : incident clos par l'opérateur |
+| `reason` | chaîne ≤ 300 | raison factuelle, en une phrase, produite par la matrice de décision |
+| `mode` | `"normal"` \| `"degraded"` | `degraded` : pas d'avis du gardien (LLM) dans les 8 s, escalade par minuteries seules |
+| `ts` | horodatage | |
+
+```json
+{"type": "escalation_update", "level": "N2", "status": "open", "reason": "La destination s'éloigne depuis 5 positions consécutives.", "mode": "degraded", "ts": "2026-12-13T09:52:40Z"}
+```
+
+### `last_meter_guidance` — guidage du dernier mètre (ajout A-01b)
+
+Au passager et au chauffeur, quand le chauffeur approche (événement `driver_approaching`, sous 200 m puis sous 50 m).
+
+| Champ | Type | |
+|---|---|---|
+| `distance_m` | nombre ≥ 0 | |
+| `direction` | `"ahead"` \| `"behind"` \| `"left"` \| `"right"` | optionnel |
+| `landmark` | chaîne ≤ 120 | optionnel, repère (« devant la pharmacie ») |
+| `sound_code` | chaîne ≤ 40 | optionnel, code sonore à dire avant de monter |
+| `ts` | horodatage | |
+
+```json
+{"type": "last_meter_guidance", "distance_m": 42.0, "direction": "ahead", "landmark": "devant la pharmacie", "sound_code": "soleil", "ts": "2026-12-13T09:44:10Z"}
+```
+
+### `action_confirmation_request` — confirmation d'une action gardée (ajout A-01b)
+
+Au passager seul. Le passager répond par **`ride_confirm` dont `proposal_id` est ce `request_id`** (pas de nouveau
+message client : compatibilité avec la v1). Sans réponse avant `expires_at`, rien n'est exécuté.
+
+| Champ | Type | |
+|---|---|---|
+| `request_id` | chaîne | |
+| `action` | chaîne 1–60 | ex. `commander`, `annuler` |
+| `summary` | chaîne 1–300 | résumé lisible, lu à voix haute |
+| `expires_at` | horodatage | |
+
+```json
+{"type": "action_confirmation_request", "request_id": "req-7", "action": "annuler", "summary": "Annuler la course vers l'aéroport ?", "expires_at": "2026-12-13T09:46:00Z"}
 ```
 
 ### `error` — message refusé
@@ -338,3 +424,27 @@ La connexion **reste ouverte** après une erreur.
 ```json
 {"type": "error", "code": "invalid_message", "message": "Message invalide", "detail": "lat: Input should be less than or equal to 90"}
 ```
+
+
+## 4. API HTTP de l'opérateur humain (N4) et réglages serveur (ajout A-13, hors WebSocket)
+
+L'opérateur n'a pas de téléphone dans la salle : il lit une file d'incidents. **Aucune IA ne clôt un incident.**
+
+| Route | Effet |
+|---|---|
+| `GET /operator/incidents` (`?open_only=true`) | liste des incidents : `ride_id`, `level` (`alert`\|`emergency`), `reason`, `silent`, `mode` (`normal`\|`degraded`), `position`, `status`, `opened_at`, `closed_by`… |
+| `POST /operator/incidents/{ride_id}/close` | clôture par l'opérateur : `{"ride_id": "...", "status": "closed"}` ; `404` si aucun incident ouvert, `409` si le superviseur est désactivé |
+
+Si `RAFIK_OPERATOR_TOKEN` est défini, ces routes exigent l'en-tête `X-Operator-Token` (`401` sinon). Sans lui, elles sont ouvertes :
+**hackathon uniquement**. À la clôture, les maillons déjà prévenus reçoivent `escalation_update` avec `status: "closed"`.
+
+Réglages serveur (`backend/config/safety.json`, valeurs PROVISOIRES tant que `confirmed` est `false`) :
+`RAFIK_SAFETY_CONFIG` change le fichier ; `RAFIK_SHARE_DEFAULT` (`always`\|`alert_only`\|`never`) change le partage par défaut.
+**Par défaut `alert_only` : en démo, le proche ne voit donc la course qu'à partir d'une alerte** ; mettre `always` pour qu'il la suive.
+Quel que soit le mode, `joined` et `error` arrivent toujours au proche (ils ne portent aucune donnée de la course).
+
+Persistance (PostgreSQL, `RAFIK_DATABASE_URL`) : courses, incidents opérateur et réglages de partage survivent à un
+redémarrage. **Un incident ouvert reste ouvert** : il réapparaît dans `GET /operator/incidents` avec une note « Repris
+après redémarrage du backend » (les minuteries N1 à N3 d'avant l'arrêt ne sont pas rejouées). Les incidents clos sont
+conservés `operator.incident_retention_days` jours (30 par défaut, `safety.json`), jamais un incident ouvert. Les
+positions GPS successives ne sont JAMAIS stockées. Base absente ou coupée : le service continue en mémoire.
