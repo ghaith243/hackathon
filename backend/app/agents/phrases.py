@@ -51,6 +51,14 @@ _CATALOGUE = (
         "ride_proposal_indicative",
         "Course vers {lieu}, environ {prix}, tarif indicatif. Un chauffeur arrive dans {minutes}. Confirmez-vous ?",
     ),
+    # Proposée par le proche (copilote) : le passager sait d'où vient la course, et reste seul à dire oui.
+    _phrase("ride_proposal_relative",
+            "Votre proche vous propose une course vers {lieu}, {prix}. Un chauffeur arrive dans {minutes}. Confirmez-vous ?"),
+    _phrase(
+        "ride_proposal_relative_indicative",
+        "Votre proche vous propose une course vers {lieu}, environ {prix}, tarif indicatif. Un chauffeur arrive dans "
+        "{minutes}. Confirmez-vous ?",
+    ),
     _phrase("clarify_2", "J'ai trouvé deux lieux : {option_1}, ou {option_2}. Lequel voulez-vous ?"),
     _phrase("clarify_3", "J'ai trouvé trois lieux : {option_1}, {option_2}, ou {option_3}. Lequel voulez-vous ?"),
     _phrase("ride_confirmed", "C'est confirmé. {chauffeur} arrive dans {minutes}. Voiture : {voiture}."),

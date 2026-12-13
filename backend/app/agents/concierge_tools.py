@@ -41,6 +41,10 @@ MAX_CHOICE_LABEL = 80  # Choice.label du contrat
 RESERVED_CHOICE_IDS = frozenset(CHOICE_LABELS)  # « none », « yes », « no » : jamais un identifiant de lieu
 _TERMINAL_STATES = frozenset({RideState.ARRIVED, RideState.CANCELLED})
 CONCIERGE = frozenset({"concierge"})
+# Préparer et PROPOSER une course : le concierge et le copilote du proche. Commander et annuler : le concierge
+# seul, sur le « oui » du passager (le copilote ne voit même pas ces outils).
+PREPARERS = frozenset({"concierge", "trusted_copilot"})
+COPILOT = "trusted_copilot"
 PlaceId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 
 Decision = Literal["propose", "clarify", "no_ride", "reformulate"]
@@ -98,6 +102,7 @@ class ProposalMessage:
     eta_min: int
     expires_at: datetime
     phrase: SpokenPhrase
+    requested_by: Literal["passenger", "trusted_contact"] = "passenger"  # qui a demandé la course
 
     def to_protocol(self) -> RideProposal:
         """Message `ride_proposal` du contrat actuel (phrase_id et slots : ajout demandé à A)."""
@@ -117,6 +122,13 @@ class QuestionMessage:
     question_id: str
     phrase: SpokenPhrase
     choices: tuple[tuple[str, str], ...]  # (choice_id, libellé)
+
+
+ProposalOutcome = Literal["accepted", "declined", "expired", "failed", "superseded"]
+
+
+class ProposalListener(Protocol):
+    async def __call__(self, course_id: str, proposal: ProposalMessage, outcome: ProposalOutcome) -> None: ...
 
 
 class RideBooking(Protocol):
@@ -260,6 +272,8 @@ class ConciergeToolbox:
         self._ttl = timedelta(seconds=proposal_ttl_s)
         self._question_ttl = timedelta(seconds=QUESTION_TTL_S)
         self._sessions: dict[str, Session] = {}
+        # Prévenus quand le passager répond à une proposition (ex. le copilote, pour informer le proche).
+        self.proposal_listeners: list[ProposalListener] = []
 
     def session(self, course_id: str) -> Session:
         return self._sessions.setdefault(course_id, Session())
@@ -278,17 +292,17 @@ class ConciergeToolbox:
     def register(self, registry: ToolRegistry) -> None:
         for tool in (
             Tool("comprendre_demande", "Pipeline darija de C : intention, lieux candidats, décision.",
-                 UnderstandArgs, self._understand, CONCIERGE, timeout_s=10.0),
+                 UnderstandArgs, self._understand, PREPARERS, timeout_s=10.0),
             Tool("search_place", "Retrouve un lieu par son identifiant (libellé et position).",
-                 PlaceArgs, self._search_place, CONCIERGE),
+                 PlaceArgs, self._search_place, PREPARERS),
             Tool("estimate_price", "Prix de la course vers ce lieu, calculé par A.",
-                 PlaceArgs, self._estimate_price, CONCIERGE),
+                 PlaceArgs, self._estimate_price, PREPARERS),
             Tool("assign_driver", "Chauffeur avec le label d'assistance le plus proche (A).",
-                 NoArgs, self._assign_driver, CONCIERGE),
+                 NoArgs, self._assign_driver, PREPARERS),
             Tool("ask_clarification", "Pose au passager une question fermée du catalogue.",
                  ClarifyArgs, self._ask_clarification, CONCIERGE),
             Tool("propose_ride", "Envoie la proposition de course (prix et chauffeur recalculés) et attend le oui.",
-                 PlaceArgs, self._propose_ride, CONCIERGE),
+                 PlaceArgs, self._propose_ride, PREPARERS),
             Tool("create_ride", "Commande la course proposée. Exige le oui du passager.",
                  ProposalArgs, self._create_ride, CONCIERGE, timeout_s=CREATE_TIMEOUT_S, sensitive=True),
             Tool("cancel_ride", "Annule la course en cours. Exige le oui du passager.",
@@ -375,8 +389,12 @@ class ConciergeToolbox:
         except NoDriverAvailable:  # plus de chauffeur entre la vérification et la proposition
             return {"propose": False, "raison": "no_driver"}
         eta = self._route.minutes_for(assignment.distance_m)
+        # Qui demande est fixé par le CODE (l'agent appelant), jamais par un argument : le passager sait toujours
+        # si la course vient de lui ou de son proche.
+        by_relative = ctx.agent == COPILOT
+        base = "ride_proposal_relative" if by_relative else "ride_proposal"
         phrase = render(
-            "ride_proposal" if estimate.confirmed else "ride_proposal_indicative",
+            base if estimate.confirmed else f"{base}_indicative",
             lieu=dropoff.label or args.place_id,
             prix=format_price(estimate.price),
             minutes=format_minutes(eta),
@@ -389,6 +407,7 @@ class ConciergeToolbox:
             eta_min=eta,
             expires_at=self.clock() + self._ttl,
             phrase=phrase,
+            requested_by="trusted_contact" if by_relative else "passenger",
         )
         session = self.session(ctx.course_id)
         session.proposal, session.driver = proposal, assignment.driver

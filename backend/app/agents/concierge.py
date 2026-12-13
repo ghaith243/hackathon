@@ -14,12 +14,13 @@ Trois règles de sûreté, tenues par le CODE :
 
 from __future__ import annotations
 
+import functools
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from .concierge_tools import ConciergeToolbox, Session
+from .concierge_tools import ConciergeToolbox, ProposalMessage, ProposalOutcome, Session
 from .journal import Authorization
 from .llm.base import ToolCall
 from .orchestrator import Job
@@ -31,6 +32,34 @@ logger = logging.getLogger("rafik.concierge")
 
 MAX_OPTIONS = 3
 OFF_TOPIC_INTENTIONS = frozenset({"ask_info", "other"})
+
+ToolCaller = Callable[..., Awaitable[ToolOutcome]]  # (outil, raison, **arguments) -> résultat
+
+
+async def prepare_proposal(call: ToolCaller, session: Session, place_id: str) -> str | None:
+    """Vérifie le lieu, le prix et le chauffeur, puis envoie la proposition au passager et attend son « oui ».
+
+    Partagé par le concierge et le copilote du proche. Retourne None si la proposition est partie, sinon
+    l'identifiant de la phrase (catalogue) qui dit pourquoi. Ne commande JAMAIS rien."""
+    if session.ride_id is not None:
+        return "ride_already_active"
+    found = await call("search_place", "Vérifier le lieu choisi.", place_id=place_id)
+    if not found.ok or not found.observation["result"]["trouve"]:
+        return "reformulate"  # un lieu absent de l'annuaire n'est jamais proposé
+    price = await call("estimate_price", "Prix calculé par A.", place_id=place_id)
+    if not price.ok:
+        return "service_unavailable"
+    if not price.observation["result"]["localise"]:
+        return "no_location"
+    driver = await call("assign_driver", "Chauffeur avec label le plus proche (A).")
+    if not driver.ok or not driver.observation["result"]["disponible"]:
+        return "no_driver"
+    proposal = await call("propose_ride", "Proposer et attendre le oui.", place_id=place_id)
+    if not proposal.ok:
+        return "service_unavailable"
+    if not proposal.observation["result"]["propose"]:
+        return proposal.observation["result"]["raison"]  # no_driver ou no_location
+    return None
 
 
 class Concierge:
@@ -67,7 +96,10 @@ class Concierge:
     # ------------------------------------------------------------------ #
 
     async def _on_request(self, ctx: ToolContext, session: Session, message: Any) -> None:
+        replaced = session.proposal
         session.proposal = session.driver = session.question = None  # une nouvelle demande remplace tout
+        if replaced is not None:
+            await self._notify(ctx, replaced, "superseded")  # le proche apprend que sa proposition ne vaut plus
         text = getattr(message, "text", None)
         if not text:
             await self._trace.decision(ctx.course_id, "concierge", "voice", "voix non transcrite (C-01 à brancher)")
@@ -110,29 +142,9 @@ class Concierge:
             await self._say(ctx, "reformulate")
 
     async def _propose(self, ctx: ToolContext, session: Session, place_id: str) -> None:
-        if session.ride_id is not None:
-            await self._say(ctx, "ride_already_active")
-            return
-        found = await self._call(ctx, "search_place", "Vérifier le lieu choisi.", place_id=place_id)
-        if not found.ok or not found.observation["result"]["trouve"]:
-            await self._say(ctx, "reformulate")  # un lieu absent de l'annuaire n'est jamais proposé
-            return
-        price = await self._call(ctx, "estimate_price", "Prix calculé par A.", place_id=place_id)
-        if not price.ok:
-            await self._say(ctx, "service_unavailable")
-            return
-        if not price.observation["result"]["localise"]:
-            await self._say(ctx, "no_location")
-            return
-        driver = await self._call(ctx, "assign_driver", "Chauffeur avec label le plus proche (A).")
-        if not driver.ok or not driver.observation["result"]["disponible"]:
-            await self._say(ctx, "no_driver")
-            return
-        proposal = await self._call(ctx, "propose_ride", "Proposer et attendre le oui.", place_id=place_id)
-        if not proposal.ok:
-            await self._say(ctx, "service_unavailable")
-        elif not proposal.observation["result"]["propose"]:
-            await self._say(ctx, proposal.observation["result"]["raison"])  # no_driver ou no_location
+        reason = await prepare_proposal(functools.partial(self._call, ctx), session, place_id)
+        if reason is not None:
+            await self._say(ctx, reason)
 
     # ------------------------------------------------------------------ #
     # Confirmation : seul chemin vers create_ride
@@ -153,10 +165,12 @@ class Concierge:
         if self.toolbox.clock() >= proposal.expires_at:
             session.proposal = session.driver = None
             await self._say(ctx, "proposal_expired")
+            await self._notify(ctx, proposal, "expired")
             return
         if not message.accepted:
             session.proposal = session.driver = None
             await self._say(ctx, "ride_declined")
+            await self._notify(ctx, proposal, "declined")
             return
         yes = Authorization.confirmation(
             course_id=ctx.course_id, tool="create_ride", by="passenger", reference=proposal.proposal_id
@@ -165,9 +179,20 @@ class Concierge:
                                    authorization=yes, proposal_id=proposal.proposal_id)
         if not outcome.ok:
             await self._say(ctx, "service_unavailable")
+            await self._notify(ctx, proposal, "failed")
             return
         await self._say(ctx, "ride_confirmed", chauffeur=driver.name, minutes=format_minutes(proposal.eta_min),
                         voiture=driver.car)
+        await self._notify(ctx, proposal, "accepted")
+
+    async def _notify(self, ctx: ToolContext, proposal: ProposalMessage, outcome: ProposalOutcome) -> None:
+        """Réponse du passager à une proposition : prévient les abonnés (le copilote informe alors le proche).
+        Après la parole au passager : un abonné lent ou en panne ne le fait jamais attendre."""
+        for listener in list(self.toolbox.proposal_listeners):
+            try:
+                await listener(ctx.course_id, proposal, outcome)
+            except Exception:
+                logger.exception("abonné en échec (course %s, %s)", ctx.course_id, outcome)
 
     # ------------------------------------------------------------------ #
     # Réponses aux questions (précision, annulation)
