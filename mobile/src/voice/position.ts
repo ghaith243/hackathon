@@ -23,6 +23,16 @@ const POSITION_EVERY_MS = 30_000;
 let timer: ReturnType<typeof setInterval> | null = null;
 let permission: 'unknown' | 'granted' | 'denied' = 'unknown';
 let fallbackAnnounced = false;
+/** Dernière VRAIE position GPS du téléphone (jamais le point de démo) : jointe au code de détresse. */
+let lastFix: { lat: number; lon: number; at: number } | null = null;
+/** Au-delà, la position est trop vieille : le serveur prendra celle de la voiture. */
+const FIX_MAX_AGE_MS = 120_000;
+
+/** Position récente de la passagère, ou null (le serveur utilisera alors la dernière position du véhicule). */
+export function recentPassengerFix(): { lat: number; lon: number } | null {
+  if (!lastFix || Date.now() - lastFix.at > FIX_MAX_AGE_MS) return null;
+  return { lat: lastFix.lat, lon: lastFix.lon };
+}
 
 async function readPosition(): Promise<{ lat: number; lon: number; accuracy_m?: number } | null> {
   if (USE_DEMO_POSITION || Platform.OS === 'web') return null;
@@ -33,6 +43,7 @@ async function readPosition(): Promise<{ lat: number; lon: number; accuracy_m?: 
     }
     if (permission !== 'granted') return null;
     const p = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+    lastFix = { lat: p.coords.latitude, lon: p.coords.longitude, at: Date.now() };
     return {
       lat: p.coords.latitude,
       lon: p.coords.longitude,

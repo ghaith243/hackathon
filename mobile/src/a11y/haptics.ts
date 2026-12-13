@@ -4,6 +4,7 @@
  *   confirmation : « c'est fait »                     (notification de succès)
  *   attention    : « écoute, une question arrive »    (notification d'avertissement)
  *   alerte       : « urgence »                        (trois notifications d'erreur, à 400 ms d'écart)
+ *   silencieux   : « alerte silencieuse partie »      (le plus bref tic du téléphone, rien d'autre)
  *   proximity    : « la voiture approche »            (impact répété, de plus en plus rapide et fort :
  *                                                       rythme décidé par src/a11y/proximity.ts)
  *
@@ -21,6 +22,11 @@ function safe(promise: Promise<void>): void {
 
 export function tap(): void {
   safe(Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light));
+}
+
+/** Code de détresse envoyé : un tic, le plus court possible. Ni son, ni écran : le chauffeur ne doit rien remarquer. */
+export function silencieux(): void {
+  safe(Haptics.selectionAsync());
 }
 
 export function confirmation(): void {

@@ -22,7 +22,11 @@ import {
   type IncomingMessage,
   type Join,
 } from '@/protocol';
-import { parsePendingMessage, type PendingServerMessage } from '@/pending-contract';
+import {
+  parsePendingMessage,
+  type PendingClientMessage,
+  type PendingServerMessage,
+} from '@/pending-contract';
 
 /** Taille maximale d'un message, fixée par le contrat (shared/protocol.md). */
 const MAX_MESSAGE_BYTES = 2_500_000;
@@ -89,9 +93,10 @@ class RideSocket {
   }
 
   /** Envoie un message du contrat. Retourne false s'il n'a pas pu partir (hors course, trop gros…). */
-  send(message: ClientMessage): boolean {
+  send(message: ClientMessage | PendingClientMessage): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.joined) return false;
-    const text = serializeClientMessage(message);
+    // Un message du contrat absent de protocol.ts (pending-contract.ts) est sérialisé de la même façon.
+    const text = message.type === 'distress' ? JSON.stringify(message) : serializeClientMessage(message);
     // On compte des caractères, pas des octets : le JSON est ASCII (base64) sauf les textes libres, courts.
     if (text.length > MAX_MESSAGE_BYTES) {
       console.warn(`[ws] message ${message.type} trop volumineux, non envoyé`);

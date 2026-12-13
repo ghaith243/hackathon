@@ -6,7 +6,8 @@
  * - `spoken`            → phrase de B (dernier mètre, panne…) lue telle quelle ; `lm_passenger_…` met aussi à jour
  *                         le guidage (code sonore et repère DU SERVEUR, le même que celui du chauffeur) ;
  * - `agent_trace` say   → phrase du concierge (« C'est confirmé… », « Pouvez-vous préciser ? ») ;
- * - `guardian_question` → question lue avec ses choix, et comment répondre à la voix ;
+ * - `guardian_question` → question lue avec ses choix, et comment répondre ; au trajet : à voix basse, après une
+ *                         vibration, avec le délai avant l'escalade ;
  * - `device_cue`        → sonnerie forte (`ring` : le chauffeur cherche le passager à l'oreille) ou vibrations.
  *
  * Toute la parole passe par src/voice/speaker.ts : enregistrement darija du `phrase_id` (morceaux fixes) et
@@ -22,7 +23,8 @@ import type { AgentTrace, DeviceCue, GuardianQuestion, RideProposal, Spoken } fr
 import { useRideStore } from '@/store/rideStore';
 import { speakProposal } from '@/voice/answers';
 import { matchPhrase } from '@/voice/phrases';
-import { type SayOptions, say, sayText } from '@/voice/speaker';
+import { type SayOptions, say, sayText, silence } from '@/voice/speaker';
+import { isTripScreenShown, tripAnswerHelp } from '@/voice/trip';
 
 const RING_SOUND = require('../../assets/sounds/ring.wav');
 const DEFAULT_RING_S = 10;
@@ -88,9 +90,21 @@ export function questionSpeech(q: GuardianQuestion): string {
 }
 
 export function onQuestion(q: GuardianQuestion): void {
-  haptics.attention();
+  haptics.attention(); // la vibration PRÉCÈDE la lecture
+  const store = useRideStore.getState();
   const safety = q.question_id.startsWith('q-');
-  speak(questionSpeech(q), safety ? { priority: 'urgent', sensitive: true } : { flush: true });
+  const markRead = () => useRideStore.getState().markGuardianQuestionRead(q.question_id);
+  if (safety && isTripScreenShown()) {
+    // Au trajet : à voix basse, jamais retenue (mode discret) — une question retenue laisserait l'escalade
+    // partir sans que la passagère l'ait entendue. La question seule (enregistrement darija si F l'a faite),
+    // puis les consignes ; les touches comptent une fois tout lu.
+    store.setCaption(q.text, true);
+    silence();
+    sayText(q.text, { priority: 'urgent', quiet: true });
+    sayText(tripAnswerHelp(q), { quiet: true, onDone: markRead });
+    return;
+  }
+  speak(questionSpeech(q), safety ? { priority: 'urgent', sensitive: true, onDone: markRead } : { flush: true, onDone: markRead });
 }
 
 /** Le texte est-il la phrase `phraseId` du catalogue ? */

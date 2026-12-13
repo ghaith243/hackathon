@@ -27,6 +27,7 @@ import { AccessibilityInfo, Platform } from 'react-native';
 import * as haptics from '@/a11y/haptics';
 import { prepareDarija } from '@/voice/darijaAudio';
 import { isFullyRecorded, matchPhrase, partsOf, renderText } from '@/voice/phrases';
+import { setRafikSpeaking } from '@/voice/level';
 import { getVoiceSettings, SPEED_RATE } from '@/voice/settings';
 
 export type Priority = 'urgent' | 'normal' | 'info';
@@ -37,6 +38,10 @@ export interface SayOptions {
   sensitive?: boolean;
   /** Vide la file (sauf l'urgent) et coupe le message en cours s'il n'est pas urgent. */
   flush?: boolean;
+  /** À voix basse : au trajet, le chauffeur est assis à côté. */
+  quiet?: boolean;
+  /** Appelé quand le message est fini, coupé ou abandonné (jamais deux fois). */
+  onDone?: () => void;
 }
 
 type Segment =
@@ -49,7 +54,9 @@ interface Item {
   text: string;
   priority: Priority;
   sensitive: boolean;
+  quiet: boolean;
   at: number;
+  onDone?: () => void;
 }
 
 const FRENCH = 'fr-FR';
@@ -58,6 +65,8 @@ const INFO_MAX_AGE_MS = 5000;
 const AUDIO_MAX_MS = 15_000;
 /** Lecteur d'écran : il ne dit pas quand il a fini ; durée estimée (≈ 14 caractères par seconde à vitesse 1). */
 const SR_CHARS_PER_S = 14;
+/** Volume « à voix basse » (0 à 1). Valeur choisie par nous, à régler à l'oreille sur téléphone. */
+const QUIET_VOLUME = 0.4;
 
 const ARABIC_SCRIPT = /[؀-ۿ]/;
 
@@ -121,7 +130,9 @@ function enqueue(segments: Segment[], text: string, options: SayOptions): void {
     text,
     priority: options.priority ?? 'normal',
     sensitive: options.sensitive ?? false,
+    quiet: options.quiet ?? false,
     at: Date.now(),
+    onDone: once(options.onDone),
   };
   if (item.sensitive && getVoiceSettings().discreet) {
     held.push(item);
@@ -129,11 +140,11 @@ function enqueue(segments: Segment[], text: string, options: SayOptions): void {
     return;
   }
   if (item.priority === 'urgent') {
-    queue = [item, ...queue.filter((q) => q.priority === 'urgent')];
+    queue = [item, ...keepUrgent(queue)];
     interruptCurrent();
   } else {
     if (options.flush) {
-      queue = queue.filter((q) => q.priority === 'urgent');
+      queue = keepUrgent(queue);
       if (current && current.priority !== 'urgent') interruptCurrent();
     }
     queue.push(item);
@@ -190,7 +201,7 @@ function textSegments(text: string): Segment[] {
 
 /** Tout se tait, la file est vidée (sauf l'urgent, gardé pour après). */
 export function silence(): void {
-  queue = queue.filter((q) => q.priority === 'urgent');
+  queue = keepUrgent(queue);
   interruptCurrent();
 }
 
@@ -221,9 +232,27 @@ export function playHeld(): boolean {
   return true;
 }
 
+function once(fn?: () => void): (() => void) | undefined {
+  if (!fn) return undefined;
+  let called = false;
+  return () => {
+    if (called) return;
+    called = true;
+    fn();
+  };
+}
+
+/** Ne garde que l'urgent ; les autres messages sont abandonnés (et le signalent). */
+function keepUrgent(items: Item[]): Item[] {
+  for (const i of items) if (i.priority !== 'urgent') i.onDone?.();
+  return items.filter((i) => i.priority === 'urgent');
+}
+
 function interruptCurrent(): void {
   generation += 1;
+  current?.onDone?.();
   current = null;
+  setRafikSpeaking(false); // la suite de la file, s'il y en a une, le remet à vrai
   cancelAudio?.();
   Speech.stop().catch(() => {});
   try {
@@ -238,31 +267,40 @@ function interruptCurrent(): void {
 async function next(): Promise<void> {
   if (current || paused) return;
   let item = queue.shift();
-  while (item && item.priority === 'info' && Date.now() - item.at > INFO_MAX_AGE_MS) item = queue.shift();
-  if (!item) return;
+  while (item && item.priority === 'info' && Date.now() - item.at > INFO_MAX_AGE_MS) {
+    item.onDone?.();
+    item = queue.shift();
+  }
+  if (!item) {
+    setRafikSpeaking(false);
+    return;
+  }
   current = item;
+  setRafikSpeaking(true);
   const mine = generation;
   for (const segment of item.segments) {
     if (mine !== generation) return; // coupé : la suite appartient à un autre message
-    await play(segment);
+    await play(segment, item.quiet);
   }
   if (mine !== generation) return;
+  item.onDone?.();
   current = null;
   void next();
 }
 
-async function play(segment: Segment): Promise<void> {
+async function play(segment: Segment, quiet: boolean): Promise<void> {
   const rate = SPEED_RATE[getVoiceSettings().speed];
-  if (segment.kind === 'audio') return playAudio(segment.source, segment.text, rate);
-  if (segment.kind === 'tts') return speak(segment.text, segment.arabic, rate);
+  const volume = quiet ? QUIET_VOLUME : 1;
+  if (segment.kind === 'audio') return playAudio(segment.source, segment.text, rate, volume);
+  if (segment.kind === 'tts') return speak(segment.text, segment.arabic, rate, volume);
   const mine = generation;
   const url = await segment.url;
   if (mine !== generation) return; // coupé pendant l'attente du serveur
-  if (url) return playAudio({ uri: url }, segment.text, rate);
-  return speak(segment.text, false, rate); // pas d'audio darija à temps : en français, jamais de silence
+  if (url) return playAudio({ uri: url }, segment.text, rate, volume);
+  return speak(segment.text, false, rate, volume); // pas d'audio darija à temps : en français, jamais de silence
 }
 
-function speak(text: string, arabic: boolean, rate: number): Promise<void> {
+function speak(text: string, arabic: boolean, rate: number, volume = 1): Promise<void> {
   if (screenReaderOn) {
     AccessibilityInfo.announceForAccessibility(text);
     const ms = (text.length / SR_CHARS_PER_S / rate) * 1000 + 300;
@@ -274,6 +312,7 @@ function speak(text: string, arabic: boolean, rate: number): Promise<void> {
       language: arabic && arabicVoice ? 'ar' : FRENCH,
       voice: arabic && arabicVoice ? arabicVoice : undefined,
       rate,
+      volume,
       onDone: done,
       onStopped: done,
       onError: done,
@@ -281,7 +320,7 @@ function speak(text: string, arabic: boolean, rate: number): Promise<void> {
   });
 }
 
-function playAudio(source: number | { uri: string }, text: string, rate: number): Promise<void> {
+function playAudio(source: number | { uri: string }, text: string, rate: number, volume: number): Promise<void> {
   return new Promise((resolve) => {
     let finished = false;
     const finish = (fallback: boolean) => {
@@ -291,7 +330,7 @@ function playAudio(source: number | { uri: string }, text: string, rate: number)
       sub?.remove();
       clearTimeout(guard);
       // Enregistrement illisible : on dit le même morceau en français, jamais de silence.
-      if (fallback) void speak(text, false, rate).then(resolve);
+      if (fallback) void speak(text, false, rate, volume).then(resolve);
       else resolve();
     };
     let sub: { remove: () => void } | null = null;
@@ -301,6 +340,7 @@ function playAudio(source: number | { uri: string }, text: string, rate: number)
       player ??= createAudioPlayer(null);
       player.replace(source);
       player.setPlaybackRate(rate, 'high'); // correction de hauteur : plus vite, pas plus aigu
+      player.volume = volume;
       sub = player.addListener('playbackStatusUpdate', (status) => {
         if (status.didJustFinish) finish(false);
       });

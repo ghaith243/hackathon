@@ -49,7 +49,10 @@ export default function PassengerHomeScreen() {
   const openedProposal = useRef<string | null>(null);
 
   useEffect(() => {
-    const timer = setTimeout(() => say(WELCOME, false), WELCOME_DELAY_MS);
+    // Déjà à bord (reconnexion en plein trajet) : l'écran de trajet parle, pas l'accueil.
+    const timer = setTimeout(() => {
+      if (useRideStore.getState().rideState !== 'in_progress') say(WELCOME, false);
+    }, WELCOME_DELAY_MS);
     return () => clearTimeout(timer);
   }, []);
 
@@ -82,6 +85,12 @@ export default function PassengerHomeScreen() {
     lastMeterOpened.current = true;
     router.push('/passager/dernier-metre');
   }, [showLastMeter, rideState]);
+
+  // À bord : l'écran de trajet (vérifications du gardien, code de détresse). Tant que l'accueil est au premier
+  // plan pendant le trajet, on y retourne : une navigation perdue (états qui défilent vite) se rattrape seule.
+  useEffect(() => {
+    if (rideState === 'in_progress' && focused) router.push('/passager/trajet');
+  }, [rideState, focused]);
 
   const stateLabel = rideState ? RIDE_STATE_LABELS[rideState] : 'Connexion au serveur';
 

@@ -115,6 +115,23 @@ APP_PHRASES: dict[str, tuple[str, str]] = {
         "التليفون للشيفور موش متوفّر في العرض هذا. قول «ما لقيتش الكرهبة»: هو يجيك."),
     "app_lm_calling": ("J'appelle votre chauffeur.", "قاعد نطلب الشيفور متاعك."),
     "app_lm_call_failed": ("Je n'arrive pas à ouvrir l'appel sur ce téléphone.", "ما نجّمتش نطلب من التليفون هذا."),
+    # --- Écran de trajet (mobile/src/app/passager/trajet.tsx, src/voice/trip.ts) ---
+    "app_trip_on_way": ("Vous êtes en route vers {lieu}.", "انت في الطريق لـ {lieu}."),
+    "app_trip_on_way_no_place": ("Vous êtes en route.", "انت في الطريق."),
+    "app_trip_towards": ("Vers {lieu}.", "ماشين لـ {lieu}."),
+    "app_trip_no_position": ("Je n'ai pas encore la position de la voiture.", "مازلت ما عنديش بلاصة الكرهبة."),
+    "app_trip_eta": ("Arrivée dans environ {minutes}.", "توصل بعد قريب {minutes}."),
+    "app_trip_km": ("Encore environ {km} kilomètres.", "مازال قريب {km} كيلومتر."),
+    "app_trip_touch_repeat": ("Touchez l'écran pour réentendre.", "انقر على الشاشة باش تعاود تسمع."),
+    "app_trip_answer_help": (
+        "Touchez une fois l'écran pour oui, deux fois pour non, ou répondez à voix haute.",
+        "انقر مرّة على الشاشة باش تقول «إيه»، مرّتين باش تقول «لا»، ولا جاوب بالصوت."),
+    "app_trip_no_answer": ("Sans réponse dans {secondes} secondes, je préviens de l'aide.",
+                           "كان ما جاوبتش في {secondes} ثانية، نعلم شكون يعاونك."),
+    "app_trip_no_connection": ("Pas de connexion : votre réponse n'est pas partie. Répondez encore.",
+                               "ما فمّاش كونيكسيون: جوابك ما وصلش. جاوب مرّة أخرى."),
+    "app_trip_sent_yes": ("Réponse envoyée : oui.", "الجواب وصل: إيه."),
+    "app_trip_sent_no": ("Réponse envoyée : non.", "الجواب وصل: لا."),
     # --- Questions de sûreté (texte exact du serveur : safety/supervisor.py, agents/guardian*.py) ---
     "safety_route_deviation": ("La voiture s'écarte de l'itinéraire prévu. Tout va bien ?",
                                "الكرهبة خرجت من الثنية المبرمجة. لاباس؟"),
