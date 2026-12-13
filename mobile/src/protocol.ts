@@ -57,6 +57,8 @@ export interface Join extends ClientBase {
   role: Role;
   user_id: string;
   display_name?: string;
+  /** Jeton remis par `POST /pairing` au proche qui a saisi le code du passager (ajout A-14). Exigé du rôle proche. */
+  pair_token?: string;
 }
 
 export interface Position extends ClientBase {
@@ -111,6 +113,18 @@ export interface PassengerAnswer extends ClientBase {
   text?: string;
 }
 
+/** Le passager demande le code à donner à son proche (ajout A-14). Réponse : `contact_code`, à lui seul. */
+export interface ContactCodeRequest extends ClientBase {
+  type: 'contact_code_request';
+  /** false : répète le code encore valable ; true : un nouveau code remplace l'ancien. */
+  renew?: boolean;
+}
+
+/** Le passager retire ses proches de confiance liés (ajout A-14). Réponse : `spoken` contact_revoked. */
+export interface ContactRevoke extends ClientBase {
+  type: 'contact_revoke';
+}
+
 export type DemoScenario = 'deviation' | 'breakdown' | 'shock' | 'approach' | 'start' | 'reset';
 
 /** Commande de démo, appliquée à la course de la connexion. Jamais relayée aux autres clients. */
@@ -127,6 +141,8 @@ export type ClientMessage =
   | DriverDeclaration
   | ImpactHint
   | PassengerAnswer
+  | ContactCodeRequest
+  | ContactRevoke
   | DemoTrigger;
 
 // ---------------------------------------------------------------------------
@@ -138,6 +154,13 @@ export interface Joined {
   course_id: string;
   role: Role;
   state: RideState;
+}
+
+/** Code d'appariement du proche : 6 chiffres, envoyé au passager seul (ajout A-14). */
+export interface ContactCode {
+  type: 'contact_code';
+  code: string;
+  expires_in_s: number;
 }
 
 export interface RideProposal {
@@ -251,6 +274,7 @@ export interface ErrorMessage {
 
 export type ServerMessage =
   | Joined
+  | ContactCode
   | RideProposal
   | RideStateChanged
   | VehiclePosition
@@ -280,6 +304,7 @@ const INCOMING_TYPES: ReadonlySet<string> = new Set<IncomingMessage['type']>([
   'impact_hint',
   'passenger_answer',
   'joined',
+  'contact_code',
   'ride_proposal',
   'ride_state',
   'vehicle_position',

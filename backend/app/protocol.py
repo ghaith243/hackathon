@@ -84,6 +84,9 @@ class Join(_ClientMsg):
     role: Role
     user_id: Ident
     display_name: Annotated[str, Field(max_length=80)] | None = None
+    # Jeton remis par `POST /pairing` au proche qui a saisi le code du passager (ajout A-14). Exigé du rôle
+    # `trusted_contact` quand l'appariement est actif (RAFIK_PAIRING=1) ; ignoré pour les autres rôles.
+    pair_token: Annotated[str, Field(min_length=16, max_length=128)] | None = None
 
 
 class Position(_ClientMsg):
@@ -176,6 +179,22 @@ class ShareSettings(_ClientMsg):
     share_position: bool = True  # le proche voit-il la position du véhicule quand le partage est ouvert ?
 
 
+class ContactCodeRequest(_ClientMsg):
+    """Le passager demande le code à donner à son proche de confiance (ajout A-14). Réponse : `contact_code`, au
+    passager seul. Sans `renew`, le code encore valable est répété ; avec `renew`, un nouveau code remplace l'ancien.
+    Jamais relayé à la salle."""
+
+    type: Literal["contact_code_request"] = "contact_code_request"
+    renew: bool = False
+
+
+class ContactRevoke(_ClientMsg):
+    """Le passager retire ses proches de confiance liés (ajout A-14, lien permanent). Leurs jetons cessent de valoir
+    et leurs connexions en cours sont fermées. Un nouveau code est nécessaire pour en lier un autre. Jamais relayé."""
+
+    type: Literal["contact_revoke"] = "contact_revoke"
+
+
 class EscalationAck(_ClientMsg):
     """Accusé du chauffeur (N2) ou du proche (N3) à une `escalation_update` : « j'ai vu, je prends en charge ».
     `false_alarm` : le proche signale une fausse alerte (information de trace, ne ferme rien de plus)."""
@@ -195,6 +214,8 @@ AnyClientMessage = Union[
     Distress,
     DemoTrigger,
     ShareSettings,
+    ContactCodeRequest,
+    ContactRevoke,
     EscalationAck,
 ]
 ClientMessage = Annotated[AnyClientMessage, Field(discriminator="type")]
@@ -209,6 +230,15 @@ class Joined(_Strict):
     course_id: Ident
     role: Role
     state: RideState
+
+
+class ContactCode(_Strict):
+    """Code d'appariement à transmettre au proche (ajout A-14), envoyé au PASSAGER seul. Six chiffres, valable
+    `expires_in_s` secondes. Le mobile le lit à voix haute chiffre par chiffre et propose de le partager."""
+
+    type: Literal["contact_code"] = "contact_code"
+    code: Annotated[str, Field(pattern=r"^\d{6}$")]
+    expires_in_s: Annotated[int, Field(ge=1)]
 
 
 class RideProposal(_Strict):
@@ -353,6 +383,7 @@ class ErrorMessage(_Strict):
 ServerMessage = Annotated[
     Union[
         Joined,
+        ContactCode,
         RideProposal,
         RideStateChanged,
         VehiclePosition,
@@ -384,6 +415,8 @@ ROLE_PERMISSIONS: dict[str, frozenset[Role]] = {
     "distress": frozenset({Role.PASSENGER}),
     "driver_declaration": frozenset({Role.DRIVER}),
     "share_settings": frozenset({Role.PASSENGER}),
+    "contact_code_request": frozenset({Role.PASSENGER}),
+    "contact_revoke": frozenset({Role.PASSENGER}),
     "escalation_ack": frozenset({Role.DRIVER, Role.TRUSTED_CONTACT}),
     "demo_trigger": _ALL,  # l'écran de démo peut être tenu par n'importe quel rôle
 }

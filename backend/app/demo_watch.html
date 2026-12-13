@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rafik · Suivi de la démo</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#0f172a; --panel:#1e293b; --line:#334155; --text:#f1f5f9; --muted:#94a3b8;
+          --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --accent:#38bdf8; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 18px/1.4 system-ui, "Segoe UI", sans-serif;
+         display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; padding: 12px 20px;
+           border-bottom: 1px solid var(--line); }
+  h1 { font-size: 24px; margin: 0; }
+  .pill { padding: 4px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); }
+  .pill.ok { border-color: var(--ok); color: var(--ok); }
+  .pill.bad { border-color: var(--bad); color: var(--bad); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 8px 16px; border-radius: 10px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.danger:hover { border-color: var(--bad); }
+  input { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line);
+          background: var(--bg); color: var(--text); width: 11em; }
+  main { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; padding: 12px; min-height: 0; }
+  #mapbox { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); min-height: 320px; }
+  #map, #fallback { position: absolute; inset: 0; background: #0b1220; }
+  #fallback { display: none; }
+  #banner { position: absolute; left: 12px; right: 12px; top: 12px; z-index: 1000; padding: 10px 16px; border-radius: 10px;
+            font-weight: 700; display: none; }
+  #banner.alert { display: block; background: var(--bad); }
+  #banner.info { display: block; background: var(--warn); color: #111; }
+  aside { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; }
+  h2 { font-size: 15px; margin: 0 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+  ol, ul { list-style: none; margin: 0; padding: 0; }
+  .log { max-height: 26vh; overflow: auto; font-size: 16px; }
+  .log li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .log li:last-child { border: 0; }
+  .t { color: var(--muted); font-size: 13px; margin-right: 6px; }
+  .tag { font-size: 13px; padding: 1px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); margin-right: 6px; }
+  .tag.llm { border-color: var(--accent); color: var(--accent); }
+  .tag.rule { border-color: var(--ok); color: var(--ok); }
+  #ladder { display: flex; gap: 8px; }
+  #ladder div { flex: 1; text-align: center; padding: 8px 4px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+  #ladder div b { display: block; font-size: 20px; }
+  #ladder div.on { border-color: var(--warn); color: var(--text); background: #422006; }
+  #ladder div.closed { border-color: var(--ok); color: var(--ok); }
+  #mode { margin-top: 8px; font-weight: 700; }
+  #mode.degraded { color: var(--warn); }
+  #question { min-height: 3.2em; }
+  .choice { display: inline-block; margin: 6px 6px 0 0; padding: 2px 12px; border-radius: 8px; border: 1px solid var(--accent); color: var(--accent); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Rafik · Suivi du trajet <span class="muted" style="color:var(--muted);font-size:16px">(démo)</span></h1>
+  <span id="conn" class="pill bad">hors ligne</span>
+  <span id="state" class="pill">course : —</span>
+  <span id="speed" class="pill">— km/h</span>
+  <span class="spacer"></span>
+  <label>Course <input id="ride" aria-label="Identifiant de la course"></label>
+  <button data-s="approach">① Approche</button>
+  <button data-s="reset">② Trajet normal</button>
+  <button data-s="deviation" class="danger">③ Déviation</button>
+  <button data-s="breakdown" class="danger">④ Panne</button>
+  <button data-s="shock" class="danger">⑤ Choc</button>
+</header>
+<main>
+  <div id="mapbox">
+    <div id="banner"></div>
+    <div id="map"></div>
+    <svg id="fallback" aria-label="Trajet (carte hors ligne)"></svg>
+  </div>
+  <aside>
+    <section aria-live="polite">
+      <h2>Question du gardien au passager</h2>
+      <div id="question">—</div>
+    </section>
+    <section>
+      <h2>Escalade de sûreté</h2>
+      <div id="ladder">
+        <div id="N1"><b>N1</b>passager</div><div id="N2"><b>N2</b>chauffeur</div>
+        <div id="N3"><b>N3</b>proche</div><div id="N4"><b>N4</b>opérateur</div>
+      </div>
+      <div id="mode">—</div>
+    </section>
+    <section>
+      <h2>Décisions des agents</h2>
+      <ol id="trace" class="log"></ol>
+    </section>
+    <section>
+      <h2>Ce que Rafik dit au passager</h2>
+      <ol id="spoken" class="log"></ol>
+    </section>
+    <section>
+      <h2>Alertes envoyées au proche</h2>
+      <ol id="alerts" class="log"></ol>
+    </section>
+  </aside>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+const STATE_FR = { requested: "demandée", driver_assigned: "chauffeur assigné", driver_en_route: "chauffeur en route",
+  driver_arrived: "chauffeur arrivé", picked_up: "passager pris en charge", in_progress: "en trajet", arrived: "arrivée",
+  cancelled: "annulée", replacement_pending: "remplacement en cours" };
+const $ = (id) => document.getElementById(id);
+const rideInput = $("ride");
+let rideId = new URLSearchParams(location.search).get("ride") || "course-demo-1";
+rideInput.value = rideId;
+
+// ---------------------------------------------------------------- carte (Leaflet, sinon dessin SVG hors ligne)
+const view = (() => {
+  let route = [], trail = [];
+  const useLeaflet = typeof L !== "undefined";
+  let map, routeLine, trailLine, car;
+  if (useLeaflet) {
+    map = L.map("map").setView([36.806, 10.18], 14);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+    routeLine = L.polyline([], { color: "#38bdf8", weight: 6, opacity: .8 }).addTo(map);
+    trailLine = L.polyline([], { color: "#f59e0b", weight: 6 }).addTo(map);
+    car = L.circleMarker([36.806, 10.18], { radius: 11, color: "#fff", weight: 3, fillColor: "#22c55e", fillOpacity: 1 });
+  } else {
+    $("map").style.display = "none"; $("fallback").style.display = "block";
+  }
+  function drawSvg() {
+    const svg = $("fallback"); svg.replaceChildren();
+    const pts = route.concat(trail); if (!pts.length) return;
+    const lats = pts.map(p => p[0]), lons = pts.map(p => p[1]);
+    const minLa = Math.min(...lats), maxLa = Math.max(...lats), minLo = Math.min(...lons), maxLo = Math.max(...lons);
+    const W = 1000, H = 700, pad = 40;
+    const k = Math.min((W - 2 * pad) / ((maxLo - minLo) * Math.cos(minLa * Math.PI / 180) || 1), (H - 2 * pad) / ((maxLa - minLa) || 1));
+    const xy = (p) => [pad + (p[1] - minLo) * Math.cos(minLa * Math.PI / 180) * k, H - pad - (p[0] - minLa) * k];
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const line = (list, color) => { if (list.length < 2) return;
+      const e = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+      e.setAttribute("points", list.map(p => xy(p).join(",")).join(" ")); e.setAttribute("fill", "none");
+      e.setAttribute("stroke", color); e.setAttribute("stroke-width", "6"); svg.appendChild(e); };
+    line(route, "#38bdf8"); line(trail, "#f59e0b");
+    if (trail.length) { const [x, y] = xy(trail[trail.length - 1]);
+      const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      c.setAttribute("cx", x); c.setAttribute("cy", y); c.setAttribute("r", 12); c.setAttribute("fill", "#22c55e");
+      c.setAttribute("stroke", "#fff"); c.setAttribute("stroke-width", "3"); svg.appendChild(c); }
+  }
+  return {
+    setRoute(points) { route = points; if (useLeaflet) { routeLine.setLatLngs(points); if (points.length) map.fitBounds(routeLine.getBounds().pad(.2)); } else drawSvg(); },
+    addPoint(lat, lon) { trail.push([lat, lon]);
+      if (useLeaflet) { trailLine.setLatLngs(trail); car.setLatLng([lat, lon]); if (!map.hasLayer(car)) car.addTo(map); } else drawSvg(); },
+    clearTrail() { trail = []; if (useLeaflet) { trailLine.setLatLngs([]); if (map.hasLayer(car)) map.removeLayer(car); } else drawSvg(); },
+    danger(on) { if (useLeaflet) car.setStyle({ fillColor: on ? "#ef4444" : "#22c55e" }); },
+  };
+})();
+
+// ---------------------------------------------------------------- affichage
+function clock(ts) { const d = ts ? new Date(ts) : new Date(); return d.toLocaleTimeString("fr-FR"); }
+function addLine(listId, parts, ts) {
+  const li = document.createElement("li");
+  const t = document.createElement("span"); t.className = "t"; t.textContent = clock(ts); li.appendChild(t);
+  for (const p of parts) {
+    if (typeof p === "string") li.appendChild(document.createTextNode(p));
+    else { const s = document.createElement("span"); s.className = "tag " + (p.cls || ""); s.textContent = p.text; li.appendChild(s); }
+  }
+  const ol = $(listId); ol.prepend(li); while (ol.children.length > 60) ol.lastChild.remove();
+}
+function banner(kind, text) { const b = $("banner"); b.className = kind || ""; b.textContent = text || ""; }
+let countdown;
+function showQuestion(m) {
+  const box = $("question"); box.replaceChildren();
+  const p = document.createElement("div"); p.textContent = m.text; box.appendChild(p);
+  for (const c of m.choices || []) { const s = document.createElement("span"); s.className = "choice"; s.textContent = c.label; box.appendChild(s); }
+  const left = document.createElement("div"); left.style.color = "var(--warn)"; box.appendChild(left);
+  clearInterval(countdown); let rest = m.timeout_s;
+  const tick = () => { left.textContent = rest > 0 ? `Sans réponse dans ${rest} s, l'escalade continue.` : "Délai écoulé : l'escalade avance seule."; rest -= 1; };
+  tick(); countdown = setInterval(tick, 1000);
+}
+let operatorNotified = false; // l'opérateur (N4) n'a pas de message d'escalade : on le voit dans la trace « notify operator »
+function showEscalation(m) {
+  const levels = ["N1", "N2", "N3", "N4"];
+  levels.forEach((l) => { $(l).className = ""; });
+  if (m.status === "closed") { levels.forEach((l) => { $(l).className = "closed"; }); }
+  else {
+    for (const l of levels) { $(l).className = "on"; if (l === m.level) break; }
+    if (operatorNotified) $("N4").className = "on";
+  }
+  const mode = $("mode"); mode.className = m.mode === "degraded" ? "degraded" : "";
+  mode.textContent = (m.status === "closed" ? "Incident clos par l'opérateur. " : "") +
+    (m.mode === "degraded" ? "MODE DÉGRADÉ : pas d'avis du gardien à temps, les minuteries décident seules. " : "Mode normal (avis du gardien). ") + m.reason;
+  addLine("trace", [{ text: "escalade " + m.level, cls: "rule" }, m.reason + (m.mode === "degraded" ? " (mode dégradé)" : "")], m.ts);
+  banner(m.status === "closed" ? "" : (m.level === "N1" ? "info" : "alert"),
+    m.status === "closed" ? "" : `Escalade ${m.level} : ${m.reason}`);
+  view.danger(m.status !== "closed");
+}
+function handle(ev) {
+  const m = ev.message;
+  switch (m.type) {
+    case "ride_state":
+      $("state").textContent = "course : " + (STATE_FR[m.state] || m.state);
+      addLine("trace", [{ text: "course", cls: "rule" }, (STATE_FR[m.previous_state] || m.previous_state || "—") + " → " + (STATE_FR[m.state] || m.state)], m.ts);
+      loadRoute(); break;
+    case "vehicle_position":
+      view.addPoint(m.lat, m.lon);
+      if (m.speed_mps != null) $("speed").textContent = Math.round(m.speed_mps * 3.6) + " km/h";
+      break;
+    case "guardian_question": showQuestion(m);
+      addLine("trace", [{ text: "gardien", cls: "llm" }, "question au passager : " + m.text], null); break;
+    case "escalation_update": showEscalation(m); break;
+    case "trusted_alert": addLine("alerts", [{ text: m.level }, m.text], m.ts); break;
+    case "spoken": addLine("spoken", [m.text], null); break;
+    case "last_meter_guidance": addLine("spoken", ["Dernier mètre : " + Math.round(m.distance_m) + " m" + (m.direction ? ", " + m.direction : "") + (m.landmark ? ", repère : " + m.landmark : "")], m.ts); break;
+    case "device_cue": addLine("spoken", [{ text: "vibration/son" }, m.pattern], null); break;
+    case "agent_trace": {
+      if (m.action === "ignored") break; // bruit de l'orchestrateur : sans intérêt pour le jury
+      if (m.tool === "operator" && /envoy/i.test(m.result || "")) { operatorNotified = true; $("N4").className = "on"; }
+      const llm = m.model && m.model !== "aucun";
+      const parts = [{ text: m.agent, cls: llm ? "llm" : "rule" }, m.action];
+      if (m.tool) parts.push({ text: m.tool });
+      if (m.rule) parts.push({ text: "règle : " + m.rule, cls: "rule" });
+      if (m.model) parts.push({ text: m.model === "aucun" ? "sans LLM" : m.model, cls: m.model === "aucun" ? "rule" : "llm" });
+      if (m.result) parts.push(m.result);
+      addLine("trace", parts, m.ts); break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- données
+let routeLoaded = false;
+async function loadRoute() {
+  if (routeLoaded) return;
+  try {
+    const r = await fetch(`/demo/watch/route/${encodeURIComponent(rideId)}`);
+    if (!r.ok) return;
+    const data = await r.json();
+    if (data.route && data.route.length) { view.setRoute(data.route); routeLoaded = true; }
+    if (data.state) $("state").textContent = "course : " + (STATE_FR[data.state] || data.state);
+  } catch (e) { /* la page réessaiera au prochain changement d'état */ }
+}
+let socket, retry;
+function connect() {
+  clearTimeout(retry);
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/demo/watch/ws?ride_id=" + encodeURIComponent(rideId);
+  socket = new WebSocket(url);
+  socket.onopen = () => { $("conn").textContent = "en direct"; $("conn").className = "pill ok"; loadRoute(); };
+  socket.onclose = () => { $("conn").textContent = "reconnexion…"; $("conn").className = "pill bad"; retry = setTimeout(connect, 1500); };
+  socket.onmessage = (e) => { try { handle(JSON.parse(e.data)); } catch (err) { console.warn(err); } };
+}
+function resetScreen() {
+  operatorNotified = false;
+  view.clearTrail(); view.danger(false); banner("", ""); clearInterval(countdown);
+  $("question").textContent = "—"; $("mode").textContent = "—"; $("mode").className = "";
+  ["N1", "N2", "N3", "N4"].forEach((l) => { $(l).className = ""; });
+  ["trace", "spoken", "alerts"].forEach((id) => $(id).replaceChildren()); routeLoaded = false;
+}
+document.querySelectorAll("button[data-s]").forEach((b) => b.addEventListener("click", async () => {
+  const s = b.dataset.s;
+  if (s === "reset" || s === "approach") resetScreen();
+  try {
+    const r = await fetch(`/demo/${encodeURIComponent(rideId)}/${s}`, { method: "POST" });
+    if (!r.ok) addLine("trace", [{ text: "démo" }, `scénario ${s} refusé (${r.status})`], null);
+  } catch (e) { addLine("trace", [{ text: "démo" }, "serveur injoignable"], null); }
+}));
+rideInput.addEventListener("change", () => { rideId = rideInput.value.trim() || "course-demo-1"; resetScreen(); socket.close(); });
+connect();
+</script>
+</body>
+</html>

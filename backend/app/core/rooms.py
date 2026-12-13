@@ -35,6 +35,8 @@ class Sender(Protocol):
 
 
 OutboundFilter = Callable[[str, Role, BaseModel], bool]  # (ride_id, rôle destinataire, message) -> livrer ?
+# Observateur de la démo : (ride_id, rôle destinataire ou None pour toute la salle, message). Lecture seule.
+Tap = Callable[[str, "Role | None", BaseModel], None]
 
 
 @dataclass(eq=False)  # eq=False : comparaison par identité, nécessaire pour vivre dans un set
@@ -42,6 +44,7 @@ class Connection:
     ws: Sender
     ride_id: str
     role: Role
+    user_id: str | None = None  # identifiant du téléphone (join.user_id) : sert à lier passager et proche (A-14)
     # Un seul écrivain à la fois sur une même socket (agents et boucle de réception peuvent envoyer en parallèle).
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
@@ -84,6 +87,20 @@ class RoomManager:
         self._max_open_alerts = max_open_alerts
         self._clock = clock
         self._outbound_filter: OutboundFilter | None = None
+        self._taps: list[Tap] = []
+
+    def add_tap(self, tap: Tap) -> None:
+        """Copie chaque message ENVOYÉ par le serveur vers un observateur (page de suivi de la démo). Sans effet sur la
+        livraison : l'observateur voit le message avant le filtre de partage, même si personne ne l'écoute, et un
+        observateur qui plante ne perturbe jamais les salles. À réserver à la démo (RAFIK_DEMO=1)."""
+        self._taps.append(tap)
+
+    def _observe(self, ride_id: str, role: Role | None, message: BaseModel) -> None:
+        for tap in self._taps:
+            try:
+                tap(ride_id, role, message)
+            except Exception:  # noqa: BLE001
+                logger.exception("observateur de démo en échec")
 
     def set_outbound_filter(self, outbound_filter: OutboundFilter | None) -> None:
         """Filtre appliqué à CHAQUE livraison (direct et reprise) : sert au contrôle du partage (A-13).
@@ -114,6 +131,20 @@ class RoomManager:
         room.discard(conn)
         if not room:
             del self._rooms[conn.ride_id]
+
+    async def evict(self, ride_id: str, role: Role) -> int:
+        """Retire ET ferme les connexions d'un rôle (code 1008) : le proche que le passager vient de retirer ne doit
+        plus rien recevoir, même socket déjà ouverte. Retourne le nombre de connexions coupées."""
+        victims = self.connections(ride_id, role)
+        for conn in victims:
+            self.leave(conn)
+            close = getattr(conn.ws, "close", None)
+            if close is not None:
+                try:
+                    await close(code=1008)
+                except Exception:  # noqa: BLE001 — déjà fermée : rien à faire
+                    pass
+        return len(victims)
 
     def connections(self, ride_id: str, role: Role | None = None) -> list[Connection]:
         room = self._rooms.get(ride_id, set())
@@ -218,6 +249,7 @@ class RoomManager:
     async def send_to(self, conn: Connection, message: BaseModel) -> bool:
         """Envoie à une seule connexion. Retourne False (et la retire) si l'envoi échoue."""
         self._remember(conn.ride_id, message)
+        self._observe(conn.ride_id, conn.role, message)
         if not self._permitted(conn.ride_id, conn.role, message):
             return False
         return await self._deliver([conn], dump(message)) == 1
@@ -227,6 +259,7 @@ class RoomManager:
     ) -> int:
         """Envoie à toute la salle (sauf `exclude`, typiquement l'expéditeur). Retourne le nombre de livraisons."""
         self._remember(ride_id, message)
+        self._observe(ride_id, None, message)
         targets = [
             c for c in self.connections(ride_id) if c is not exclude and self._permitted(ride_id, c.role, message)
         ]
@@ -238,6 +271,7 @@ class RoomManager:
         """Envoie seulement aux connexions de ce rôle (ex. le proche seul)."""
         if remember:
             self._remember(ride_id, message)
+        self._observe(ride_id, role, message)
         targets = [c for c in self.connections(ride_id, role) if c is not exclude and self._permitted(ride_id, role, message)]
         return await self._deliver(targets, dump(message))
 

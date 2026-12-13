@@ -14,6 +14,7 @@ import type { LastMeter } from '@/pending-contract';
 import type { ConnectionStatus } from '@/ws/client';
 import type {
   AgentTrace,
+  ContactCode,
   ErrorMessage,
   GuardianQuestion,
   Place,
@@ -41,6 +42,12 @@ export interface LastMeterGuide {
   code: string | null;
   landmark: string | null;
   at: number;
+}
+
+/** Code à donner au proche (ajout A-14) : `expiresAt` en ms, horloge du téléphone. */
+export interface ContactCodeState {
+  code: string;
+  expiresAt: number;
 }
 
 export interface Caption {
@@ -88,6 +95,8 @@ export interface RideStore {
   caption: Caption | null;
   alerts: TrustedAlert[];
   traces: AgentTrace[];
+  /** Dernier code reçu pour le proche (passager seulement), ou null. */
+  contactCode: ContactCodeState | null;
 
   // --- Actions ---
   beginSession: (role: Role, userId: string, courseId: string) => void;
@@ -114,6 +123,7 @@ export interface RideStore {
   setCaption: (text: string, fromServer: boolean) => void;
   addAlert: (message: TrustedAlert) => void;
   addTrace: (message: AgentTrace) => void;
+  setContactCode: (message: ContactCode) => void;
 }
 
 const emptyRide = {
@@ -133,6 +143,7 @@ const emptyRide = {
   caption: null as Caption | null,
   alerts: [],
   traces: [],
+  contactCode: null as ContactCodeState | null,
 } satisfies Partial<RideStore>;
 
 /** Garde les `max` derniers éléments (les plus récents à la fin). */
@@ -212,6 +223,8 @@ export const useRideStore = create<RideStore>()((set) => ({
       answeredProposalIds: appendCapped(s.answeredProposalIds, proposalId, 20),
       proposal: s.proposal?.proposal_id === proposalId ? null : s.proposal,
     })),
+  setContactCode: (message) =>
+    set({ contactCode: { code: message.code, expiresAt: Date.now() + message.expires_in_s * 1000 } }),
   addAlert: (message) => set((s) => ({ alerts: appendCapped(s.alerts, message, MAX_ALERTS) })),
   addTrace: (message) => set((s) => ({ traces: appendCapped(s.traces, message, MAX_TRACES) })),
 }));

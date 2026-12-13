@@ -52,7 +52,8 @@ export default function RoleChoiceScreen() {
   const choose = (option: RoleOption) => {
     haptics.tap();
     // Même si l'adresse du serveur est mal configurée, on ouvre l'écran : l'indicateur annonce le problème.
-    startRideSession(option.role);
+    // Le proche ne rejoint rien ici : il entre d'abord le code du passager (src/ws/pairing.ts, ajout A-14).
+    if (option.role !== 'trusted_contact') startRideSession(option.role);
     router.push(option.href);
   };
 

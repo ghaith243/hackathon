@@ -5,8 +5,10 @@
  */
 
 import { DEMO_COURSE_ID, resolveBackendUrl } from '@/config';
+import { getDeviceId } from '@/identity';
 import type { Role } from '@/protocol';
 import { useRideStore } from '@/store/rideStore';
+import { onContactCode } from '@/voice/contactCode';
 import { startPassengerPosition, stopPassengerPosition } from '@/voice/position';
 import { onDeviceCue, onProposal, onQuestion, onSpoken, onTrace } from '@/voice/serverVoice';
 import { rideSocket } from '@/ws/client';
@@ -37,6 +39,11 @@ function bindStoreOnce(): void {
     if (passenger()) onQuestion(m);
   });
   rideSocket.on('trusted_alert', (m) => store().addAlert(m));
+  // Code à donner au proche (A-14) : envoyé au passager seul ; il est lu à voix haute, une fois par réception.
+  rideSocket.on('contact_code', (m) => {
+    store().setContactCode(m);
+    if (passenger()) onContactCode(m.code, m.expires_in_s);
+  });
   rideSocket.on('agent_trace', (m) => {
     store().addTrace(m);
     if (passenger()) onTrace(m);
@@ -58,24 +65,34 @@ function bindStoreOnce(): void {
   });
 }
 
-/** Identifiant de l'appareil pour cette session ([A-Za-z0-9_-]{1,64}, comme l'exige le contrat). */
-function makeUserId(role: Role): string {
-  return `u-${role}-${Math.random().toString(36).slice(2, 10)}`;
+export interface SessionOptions {
+  /** Course à rejoindre (par défaut : la course de démo). Le proche reçoit la sienne en saisissant le code. */
+  courseId?: string;
+  /** Jeton d'appariement (A-14), exigé du proche quand le serveur l'active. */
+  pairToken?: string;
 }
 
 /**
- * Rejoint la course de démo avec ce rôle.
+ * Rejoint une course avec ce rôle (par défaut la course de démo).
  * Retourne false si l'adresse du serveur est mal configurée (le problème est dans le store, à annoncer).
  */
-export function startRideSession(role: Role): boolean {
+export function startRideSession(role: Role, options: SessionOptions = {}): boolean {
   bindStoreOnce();
   const store = useRideStore.getState();
-  if (store.role === role && rideSocket.status !== 'idle' && rideSocket.status !== 'failed') {
+  const courseId = options.courseId ?? DEMO_COURSE_ID;
+  if (
+    store.role === role &&
+    store.courseId === courseId &&
+    !options.pairToken && // un nouveau jeton remplace toujours la session du proche
+    rideSocket.status !== 'idle' &&
+    rideSocket.status !== 'failed'
+  ) {
     return true; // déjà dans la course avec ce rôle : on garde la connexion
   }
 
-  const userId = makeUserId(role);
-  store.beginSession(role, userId, DEMO_COURSE_ID);
+  // Identifiant FIXE du téléphone (src/identity.ts) : c'est lui qui relie un passager à son proche d'une course à l'autre.
+  const userId = getDeviceId();
+  store.beginSession(role, userId, courseId);
 
   const backend = resolveBackendUrl();
   if (!backend.ok) {
@@ -83,7 +100,12 @@ export function startRideSession(role: Role): boolean {
     store.setConfigProblem(backend.problem);
     return false;
   }
-  rideSocket.start(backend.url, { course_id: DEMO_COURSE_ID, role, user_id: userId });
+  rideSocket.start(backend.url, {
+    course_id: courseId,
+    role,
+    user_id: userId,
+    ...(options.pairToken ? { pair_token: options.pairToken } : {}),
+  });
   return true;
 }
 

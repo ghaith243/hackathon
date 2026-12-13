@@ -57,6 +57,8 @@ Endpoint : `ws://<hôte>:8000/ws`
 | `driver_declaration` | ❌ | ✅ | ❌ |
 | `distress` | ✅ | ❌ | ❌ |
 | `share_settings` | ✅ | ❌ | ❌ |
+| `contact_code_request` | ✅ | ❌ | ❌ |
+| `contact_revoke` | ✅ | ❌ | ❌ |
 | `escalation_ack` | ❌ | ✅ | ✅ |
 | `demo_trigger` | ✅ | ✅ | ✅ |
 
@@ -74,6 +76,7 @@ Endpoint : `ws://<hôte>:8000/ws`
 | `role` | `Role` | |
 | `user_id` | chaîne `[A-Za-z0-9_-]{1,64}` | |
 | `display_name` | chaîne ≤ 80 | optionnel |
+| `pair_token` | chaîne 16 à 128 caractères, facultatif (ajout A-14) | jeton durable remis par `POST /pairing`. **Exigé du rôle `trusted_contact`** quand l'appariement est actif (`RAFIK_PAIRING=1`), et valable seulement pour les courses de SON passager ; sinon `error` `forbidden` puis fermeture. Ignoré pour les autres rôles. Le `user_id` du passager doit rester le même d'une course à l'autre (c'est ce qui le relie à son proche). |
 
 ```json
 {"type": "join", "protocol_version": 1, "course_id": "course-demo-1", "role": "passenger", "user_id": "u-passager-1", "display_name": "Sami"}
@@ -188,6 +191,23 @@ Réservé au **passager**. Le serveur applique ce choix à **chaque message dest
 {"type": "share_settings", "mode": "alert_only", "share_position": true}
 ```
 
+### `contact_code_request` — demander le code à donner au proche (ajout A-14)
+
+Réservé au **passager**. Réponse : `contact_code`, **au passager seul** (jamais relayé). Sans appariement actif : `error` `forbidden`.
+
+| Champ | Type | |
+|---|---|---|
+| `type` | `"contact_code_request"` | |
+| `renew` | booléen, défaut `false` | `false` : répète le code encore valable ; `true` : un nouveau code remplace l'ancien |
+
+### `contact_revoke` — retirer ses proches de confiance (ajout A-14)
+
+Réservé au **passager**, jamais relayé. Tous ses proches liés perdent leur accès : jetons annulés, connexions déjà ouvertes fermées (code WebSocket 1008), code encore valable annulé. Réponse : `spoken` `contact_revoked` au passager seul (« Vos proches de confiance ont été retirés. » ou « Aucun proche n'était lié. »). Un nouveau code est nécessaire pour en relier un.
+
+```json
+{"type": "contact_revoke"}
+```
+
 ### `escalation_ack` — accusé du chauffeur ou du proche (ajout A-01b)
 
 Réservé au **chauffeur** (réponse à l'appel N2) et au **proche** (réponse à l'alerte N3). Le serveur le transmet au
@@ -242,6 +262,16 @@ Un scénario déjà actif n'est pas rejoué (utiliser `reset`). Un premier décl
 ```json
 {"type": "joined", "course_id": "course-demo-1", "role": "passenger", "state": "requested"}
 ```
+
+### `contact_code` — code d'appariement du proche (ajout A-14)
+
+Envoyé au **passager seul**, en réponse à `contact_code_request`. Le mobile le lit à voix haute chiffre par chiffre (par groupes de trois) et propose de le partager (SMS, WhatsApp… par le partage du système).
+
+| Champ | Type | |
+|---|---|---|
+| `type` | `"contact_code"` | |
+| `code` | chaîne de 6 chiffres | |
+| `expires_in_s` | entier ≥ 1 | 900 (15 min) pour un nouveau code |
 
 ### `ride_proposal` — proposition de course à confirmer
 
@@ -427,6 +457,27 @@ La connexion **reste ouverte** après une erreur.
 {"type": "error", "code": "invalid_message", "message": "Message invalide", "detail": "lat: Input should be less than or equal to 90"}
 ```
 
+
+## 3 bis. Lien permanent passager ↔ proche de confiance (ajout A-14, HTTP + WebSocket)
+
+Le passager peut être aveugle : il ne doit pas avoir à retransmettre un code à chaque course. Le code ne sert donc qu'**une seule fois**, pour LIER le proche ; ensuite l'application du proche rejoint seule chaque course du passager.
+
+**Mise en place (une fois, avec l'aide d'une personne qui voit, ou au téléphone avec le proche)**
+1. Le passager envoie `contact_code_request` et reçoit `contact_code` (6 chiffres, valable 15 minutes, utilisable une seule fois). Il le dicte ou le partage (partage du système).
+2. Le proche le saisit : `POST /pairing`, corps `{"code": "482913", "contact_id": "…", "name": "Maman"}` (`contact_id` : identifiant fixe de son téléphone, `Ident` ; `name` facultatif ; espaces dans le code tolérés). Réponse `200` : `{"token": "…", "link_id": "…"}`. Le téléphone du proche garde le `token`. Le passager entend `spoken` `contact_paired` (« Votre proche est connecté. »).
+
+**Ensuite, à chaque course, sans rien saisir**
+3. Le passager rejoint sa course (`join`, avec son `user_id` habituel). L'application du proche interroge `GET /links/active` (en-tête `X-Contact-Token: <token>`) : réponse `200` `{"rides": [{"course_id": "…"}]}`, uniquement les courses de SON passager dont le passager est connecté (liste vide sinon). `401` : lien retiré ou jeton inconnu (le téléphone doit oublier son jeton).
+4. Le proche envoie `join` (`role: "trusted_contact"`, `pair_token` = le `token`) pour chaque course listée.
+
+**Retrait**
+- Le passager : `contact_revoke` (tous ses proches). Le proche : `DELETE /links` avec `X-Contact-Token` → `{"left": true|false}`.
+
+**Erreurs et garde-fous** : `POST /pairing` → `404` code inconnu, expiré, déjà utilisé, faux, ou plafond de proches atteint (réponse unique, pour ne rien révéler) ; `429` trop d'essais ratés (5 par appelant sur 5 minutes, plus un plafond global) ; `404` aussi si l'appariement est désactivé. Au plus 3 proches par passager ; un proche qui se ré-apparie (même `contact_id`) remplace son ancien lien. Le serveur ne garde que des empreintes SHA-256 du jeton (le code n'est jamais écrit en base) ; les liens survivent à un redémarrage (table `rafik.trusted_links`). Désactiver : `RAFIK_PAIRING=0` (le proche rejoint alors avec la `course_id` seule, comme avant).
+
+**Limite assumée (prototype)** : pas de comptes. Les identifiants (`user_id` du passager, `contact_id` du proche) ne sont pas authentifiés : le lien évite que n'importe qui rejoigne une course, ce n'est pas une authentification forte. Le proche ne reçoit les alertes que si son application est ouverte (notifications push = feuille de route ; sinon l'escalade N3 échoue et passe à l'opérateur N4).
+
+---
 
 ## 4. API HTTP de l'opérateur humain (N4) et réglages serveur (ajout A-13, hors WebSocket)
 

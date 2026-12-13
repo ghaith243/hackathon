@@ -64,6 +64,9 @@ Contenu actuel, aucune clé d'API n'est nécessaire :
 |---|---|---|
 | `RAFIK_DEMO` | `1` (défaut) ou `0` | `0` désactive les déclencheurs de démo |
 | `RAFIK_DEMO_SPEED` | `1` (défaut), `2` ou `5` | vitesse du rejeu GPS ; toute autre valeur empêche le démarrage |
+| `RAFIK_SHARE_DEFAULT` | `alert_only` (défaut), `always` ou `never` | ce que le proche voit : `always` pour qu'il suive le trajet pendant la démo |
+| `RAFIK_DATABASE_URL` | `postgresql://utilisateur:motdepasse@localhost:5432/rafik` | active la persistance PostgreSQL (courses, incidents, partage) ; absent : tout en mémoire. Contient un mot de passe : jamais commité |
+| `RAFIK_OPERATOR_TOKEN` | (vide par défaut) | si défini, protège `/operator/incidents` (en-tête `X-Operator-Token`) |
 
 Modifier `.env` demande de relancer le backend. Pour une démo courte, mettez `RAFIK_DEMO_SPEED=5`.
 

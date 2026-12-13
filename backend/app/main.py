@@ -16,9 +16,10 @@ from dataclasses import dataclass
 import os
 from collections.abc import Mapping
 
-from fastapi import FastAPI, Header, HTTPException, WebSocket
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket
+from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from .agents.journal import DecisionJournal
 from .agents.orchestrator import Orchestrator
@@ -46,10 +47,12 @@ from .agents.speech import SpeechService
 from .agents.speech_routes import speech_router
 from .agents.demo_room import demo_room_router
 from .core.envfile import load_env_file
+from .core.pairing import PairingError, PairingService
 from .core.rooms import Connection, RoomManager
 from .core.store import Store
 from .core.sharing import ShareMode, ShareSettings as ShareState, SharingPolicy
 from .geo.approach import ApproachTracker
+from .demo_watch import DemoWatch
 from .geo.demo import DemoController, DemoOptions, DemoScenario
 from .geo.filtering import Verdict
 from .geo.live import LiveGeo
@@ -70,6 +73,9 @@ from .protocol import (
     ROLE_PERMISSIONS,
     AnyClientMessage,
     DemoTrigger,
+    ContactCode,
+    ContactCodeRequest,
+    ContactRevoke,
     Distress,
     DriverDeclaration,
     EscalationAck,
@@ -85,6 +91,7 @@ from .protocol import (
     Role,
     RideState,
     ShareSettings,
+    Spoken,
     UserRequest,
     dump,
     parse_client_message,
@@ -162,6 +169,12 @@ async def _reject_and_close(ws: WebSocket, error: ErrorMessage) -> None:
         pass
 
 
+class PairingBody(BaseModel):
+    code: str = Field(max_length=16)
+    contact_id: Ident  # identifiant fixe du téléphone du proche (le même d'une course à l'autre)
+    name: str | None = Field(default=None, max_length=80)
+
+
 @dataclass
 class AppContext:
     """Les services partagés par toutes les connexions."""
@@ -178,6 +191,7 @@ class AppContext:
     operator: OperatorChannel | None = None  # file d'incidents de l'opérateur humain (N4)
     live_geo: LiveGeo | None = None  # positions d'un vrai téléphone de chauffeur : filtre GPS puis moniteur d'écart
     platform: SimulatorPlatform | None = None  # toute commande de course passe par une plateforme (A-13)
+    pairing: PairingService | None = None  # lien permanent passager ↔ proche (A-14) ; None : le rôle proche n'exige rien
     orchestrator: Orchestrator | None = None  # UN seul orchestrateur : concierge seul, ou tous les agents (agents=True)
     orchestration: Orchestration | None = None  # le détail quand tous les agents sont branchés (None : concierge seul)
     passenger_channel: PassengerChannel | None = None
@@ -216,6 +230,12 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
     if isinstance(msg, ShareSettings):
         _handle_share_settings(ctx, conn, msg)
         return  # le réglage ne concerne que le serveur
+    if isinstance(msg, ContactCodeRequest):
+        await _handle_contact_code_request(ctx, conn, msg)
+        return  # le code ne va qu'au passager : jamais relayé
+    if isinstance(msg, ContactRevoke):
+        await _handle_contact_revoke(ctx, conn)
+        return
     if isinstance(msg, EscalationAck):
         await _handle_escalation_ack(ctx, conn, msg)
         return
@@ -324,6 +344,30 @@ async def _handle_distress(ctx: AppContext, conn: Connection, msg: Distress) -> 
         await ctx.bus.publish(DistressReceivedEvent(ride_id=conn.ride_id, lat=lat, lon=lon))
     except Exception:  # noqa: BLE001 — l'échec ne doit pas couper la connexion, mais il doit se voir
         logger.exception("publication de distress_received en échec (ride=%s)", conn.ride_id)
+
+
+async def _handle_contact_code_request(ctx: AppContext, conn: Connection, msg: ContactCodeRequest) -> None:
+    """Le passager veut donner un code à son proche. Réponse : `contact_code`, à lui seul. Jamais journalisé en clair."""
+    if ctx.pairing is None:
+        await ctx.rooms.send_to(conn, _error("forbidden", "L'appariement du proche n'est pas activé sur ce serveur"))
+        return
+    if conn.user_id is None:
+        await ctx.rooms.send_to(conn, _error("forbidden", "Identité du passager inconnue"))
+        return
+    issued = ctx.pairing.issue(conn.user_id, renew=msg.renew)
+    await ctx.rooms.send_to(conn, ContactCode(code=issued.code, expires_in_s=issued.expires_in_s))
+
+
+async def _handle_contact_revoke(ctx: AppContext, conn: Connection) -> None:
+    """Le passager retire ses proches : jetons annulés, connexions déjà ouvertes fermées, confirmation vocale."""
+    if ctx.pairing is None or conn.user_id is None:
+        await ctx.rooms.send_to(conn, _error("forbidden", "L'appariement du proche n'est pas activé sur ce serveur"))
+        return
+    count = ctx.pairing.revoke_all(conn.user_id)
+    for ride in ctx.pairing.owned_rides(conn.user_id):
+        await ctx.rooms.evict(ride, Role.TRUSTED_CONTACT)
+    text = "Vos proches de confiance ont été retirés." if count else "Aucun proche n'était lié."
+    await ctx.rooms.send_to(conn, Spoken(phrase_id="contact_revoked", text=text))
 
 
 def _handle_share_settings(ctx: AppContext, conn: Connection, msg: ShareSettings) -> None:
@@ -438,8 +482,17 @@ async def serve_connection(ws: WebSocket, ctx: AppContext) -> None:
         )
         return
 
+    # Lien permanent (A-14) : le proche ne rejoint que les courses de SON passager, avec le jeton remis à l'appariement.
+    if first.role == Role.TRUSTED_CONTACT and ctx.pairing is not None and not ctx.pairing.verify(first.course_id, first.pair_token):
+        await _reject_and_close(
+            ws, _error("forbidden", "Vous n'êtes pas lié à cette course : demandez un code à votre proche")
+        )
+        return
+    if first.role == Role.PASSENGER and ctx.pairing is not None:
+        ctx.pairing.note_passenger(first.course_id, first.user_id)  # ses proches liés pourront rejoindre cette course
+
     # Une salle par course (`course_id` dans le contrat v1, `ride_id` dans le vocabulaire des salles).
-    conn = Connection(ws=ws, ride_id=first.course_id, role=first.role)
+    conn = Connection(ws=ws, ride_id=first.course_id, role=first.role, user_id=first.user_id)
     try:
         logger.info("join ride=%s role=%s", conn.ride_id, conn.role)
         # Inscription + accueil (joined, puis reprise de la course) sous le verrou d'envoi de la connexion.
@@ -480,6 +533,7 @@ def create_app(
     agents: bool = False,
     llm: LLMClient | None = None,
     workers: Mapping[str, Worker] | None = None,
+    pairing: bool = False,
     *,
     voice_engine: SpeechToText | None = None,
     dispatch_voice: Dispatch | None = None,
@@ -498,6 +552,8 @@ def create_app(
     `speech_service` : voix darija (route POST /speech, agents/speech.py). Absente par défaut : la route répond 503
     et le téléphone parle avec sa propre voix. L'application réelle la lit dans l'environnement (RAFIK_TTS_ENGINE).
     `speech_prewarm` : prépare au démarrage, en arrière-plan, l'audio des phrases fixes.
+    `pairing` : le rôle proche exige le jeton obtenu avec le code du passager (A-14). Désactivé par défaut (les tests) ;
+    l'application réelle l'active (RAFIK_PAIRING=0 pour le couper, ex. démo à une seule `course_id`).
     `agents` : branche l'orchestrateur (routage des messages et des événements vers les agents de B). Désactivé par
     défaut (les tests) ; l'application réelle l'active (RAFIK_AGENTS=0 pour le couper). `llm` et `workers` remplacent
     le LLM de l'environnement et les coquilles d'agents (tests, vrais agents de B).
@@ -518,6 +574,11 @@ def create_app(
     ctx.sharing = SharingPolicy(ShareState(mode=ShareMode(settings.default_share_mode)), store=store)
     ctx.sharing.restore()  # le choix du passager (ex. « never ») survit à un redémarrage
     rooms.set_outbound_filter(ctx.sharing.allows)
+    if pairing:
+        ctx.pairing = PairingService(
+            store=store, is_active=lambda ride_id: bool(rooms.connections(ride_id, Role.PASSENGER))
+        )
+        ctx.pairing.restore()  # un proche déjà lié le reste après un redémarrage
     ctx.operator = OperatorChannel(store=store)
     ctx.operator.purge_old(settings.incident_retention_days)
     for incident in ctx.operator.restore():  # incident ouvert avant l'arrêt : reste ouvert, visible de l'opérateur
@@ -601,6 +662,7 @@ def create_app(
     app.state.safety, app.state.store = ctx.safety, store
     app.state.orchestrator, app.state.orchestration = None, None  # posés au démarrage (lifespan), une fois le pipeline prêt
     app.state.sharing, app.state.operator, app.state.platform = ctx.sharing, ctx.operator, ctx.platform
+    app.state.pairing = ctx.pairing
     app.state.live_geo, app.state.settings = ctx.live_geo, settings
 
     async def forward_voice(ride_id: str, role: str, message: UserRequest) -> None:
@@ -646,6 +708,40 @@ def create_app(
             raise HTTPException(status_code=404, detail="aucun incident ouvert pour cette course")
         return {"ride_id": ride_id, "status": "closed"}
 
+    @app.post("/pairing")
+    async def pairing_route(body: PairingBody, request: Request) -> dict[str, str]:
+        """Le proche échange le code du passager contre un jeton durable (lien permanent). Essais limités par appelant."""
+        if ctx.pairing is None:
+            raise HTTPException(status_code=404, detail="appariement désactivé")
+        client = request.client.host if request.client else "inconnu"
+        try:
+            paired = ctx.pairing.pair(body.code, client, body.contact_id, body.name)
+        except PairingError as exc:
+            if exc.reason == "rate_limited":
+                raise HTTPException(status_code=429, detail="Trop d'essais. Réessayez dans quelques minutes.") from None
+            raise HTTPException(status_code=404, detail="Code inconnu ou expiré.") from None
+        for ride in ctx.pairing.owned_rides(paired.passenger_id):  # le passager entend que c'est fait
+            await ctx.rooms.send_to_role(
+                ride, Role.PASSENGER, Spoken(phrase_id="contact_paired", text="Votre proche est connecté."), remember=False
+            )
+        return {"token": paired.token, "link_id": paired.link_id}
+
+    @app.get("/links/active")
+    async def links_active(x_contact_token: str | None = Header(default=None)) -> dict:
+        """Courses en cours du passager lié à ce jeton : l'application du proche les rejoint toute seule."""
+        if ctx.pairing is None:
+            raise HTTPException(status_code=404, detail="appariement désactivé")
+        if ctx.pairing.authenticate(x_contact_token) is None:
+            raise HTTPException(status_code=401, detail="lien retiré ou inconnu")
+        return {"rides": [{"course_id": ride} for ride in ctx.pairing.active_rides(x_contact_token)]}
+
+    @app.delete("/links")
+    async def links_leave(x_contact_token: str | None = Header(default=None)) -> dict[str, bool]:
+        """Le proche quitte le lien (son jeton cesse de valoir)."""
+        if ctx.pairing is None:
+            raise HTTPException(status_code=404, detail="appariement désactivé")
+        return {"left": ctx.pairing.leave(x_contact_token)}
+
     if ctx.demos is not None:
         # Déclencheurs de démo. Pas d'authentification : hackathon uniquement (RAFIK_DEMO=0 les retire).
         @app.post("/demo/{ride_id}/{scenario}")
@@ -654,6 +750,36 @@ def create_app(
 
         # Salle de contrôle projetée (carte OSM, agents, escalade) et interrupteur « couper l'IA » (agents/demo_room.py).
         app.include_router(demo_room_router(lambda: ctx.safety))
+        # Page de suivi pour le jury (carte, décisions des agents, escalade) : lecture seule, même condition que la démo.
+        watch = DemoWatch()
+        rooms.add_tap(watch.publish)
+
+        @app.get("/demo/watch", response_class=HTMLResponse)
+        async def demo_watch_page() -> str:
+            return watch.page()
+
+        @app.get("/demo/watch/route/{ride_id}")
+        async def demo_watch_route(ride_id: Ident) -> dict:
+            """Trajet prévu et état d'une course (pour tracer la carte). Vide tant que la course n'existe pas."""
+            if not rides.has(ride_id):
+                return {"route": [], "state": None}
+            ride = rides.get(ride_id)
+            return {"route": [[lat, lon] for lat, lon in ride.planned_route], "state": ride.state.value}
+
+        @app.websocket("/demo/watch/ws")
+        async def demo_watch_ws(ws: WebSocket, ride_id: Ident) -> None:
+            await ws.accept()
+            queue = watch.subscribe(ride_id)
+            try:
+                last = rooms.last_position(ride_id)
+                if last is not None:  # une page ouverte en cours de route voit tout de suite le véhicule
+                    watch.publish(ride_id, None, last)
+                while True:
+                    await ws.send_json(await queue.get())
+            except Exception:  # noqa: BLE001 — page fermée
+                pass
+            finally:
+                watch.unsubscribe(queue)
 
     return app
 
@@ -688,6 +814,7 @@ def __getattr__(name: str):
                 store=open_store(),
                 agents=os.environ.get("RAFIK_AGENTS", "1").strip() != "0",
                 speech_service=SpeechService.from_env(os.environ),  # voix darija : RAFIK_TTS_ENGINE=gemini
+                pairing=os.environ.get("RAFIK_PAIRING", "1").strip() != "0",
             )
         return _app
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

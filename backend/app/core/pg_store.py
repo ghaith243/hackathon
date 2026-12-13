@@ -29,6 +29,7 @@ from psycopg.types.json import Jsonb
 
 from .store import (
     IncidentRecord,
+    LinkRecord,
     NullStore,
     RideEventRecord,
     RideRecord,
@@ -114,6 +115,37 @@ MIGRATIONS: list[tuple[int, str]] = [
             changed_by  text NOT NULL,
             at          timestamptz NOT NULL
         );
+        """,
+    ),
+    (
+        2,
+        """
+        -- Brouillon d'appariement par course (A-14, remplacé par les liens permanents ci-dessous) : jamais utilisé.
+        CREATE TABLE rafik.pairings (
+            ride_id         text PRIMARY KEY,
+            code_hash       text,
+            code_expires_at timestamptz,
+            token_hash      text,
+            issued_at       timestamptz NOT NULL,
+            paired_at       timestamptz
+        );
+        """,
+    ),
+    (
+        3,
+        """
+        -- Lien permanent passager <-> proche de confiance (A-14) : l'EMPREINTE du jeton, jamais le jeton.
+        DROP TABLE IF EXISTS rafik.pairings;
+        CREATE TABLE rafik.trusted_links (
+            link_id      text PRIMARY KEY,
+            passenger_id text NOT NULL,
+            contact_id   text NOT NULL,
+            contact_name text,
+            token_hash   text NOT NULL,
+            created_at   timestamptz NOT NULL,
+            revoked_at   timestamptz
+        );
+        CREATE INDEX trusted_links_passenger ON rafik.trusted_links (passenger_id) WHERE revoked_at IS NULL;
         """,
     ),
 ]
@@ -297,6 +329,22 @@ class PostgresStore:
 
         self._submit(job)
 
+    def save_link(self, link: LinkRecord) -> None:
+        def job(conn: psycopg.Connection) -> None:
+            conn.execute(
+                """
+                INSERT INTO rafik.trusted_links
+                    (link_id, passenger_id, contact_id, contact_name, token_hash, created_at, revoked_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (link_id) DO UPDATE SET contact_name = EXCLUDED.contact_name,
+                    revoked_at = EXCLUDED.revoked_at
+                """,
+                (link.link_id, link.passenger_id, link.contact_id, link.contact_name, link.token_hash,
+                 link.created_at, link.revoked_at),
+            )
+
+        self._submit(job)
+
     def purge_closed_incidents(self, older_than: datetime) -> None:
         def job(conn: psycopg.Connection) -> None:
             conn.execute("DELETE FROM rafik.incidents WHERE status = 'closed' AND closed_at < %s", (older_than,))
@@ -330,6 +378,13 @@ class PostgresStore:
     def load_shares(self) -> list[ShareRecord]:
         rows = self._read("SELECT ride_id, mode, share_position, updated_at FROM rafik.share_settings")
         return [ShareRecord(*row) for row in rows]
+
+    def load_links(self) -> list[LinkRecord]:
+        rows = self._read(
+            "SELECT link_id, passenger_id, contact_id, contact_name, token_hash, created_at, revoked_at "
+            "FROM rafik.trusted_links ORDER BY created_at"
+        )
+        return [LinkRecord(*row) for row in rows]
 
 
 def open_store(conninfo: str | None = None) -> Store:

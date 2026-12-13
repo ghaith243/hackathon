@@ -82,6 +82,19 @@ class ShareChangeRecord:
     at: datetime
 
 
+@dataclass(frozen=True)
+class LinkRecord:
+    """Lien permanent passager ↔ proche de confiance (A-14). Uniquement l'EMPREINTE du jeton, jamais le jeton."""
+
+    link_id: str
+    passenger_id: str
+    contact_id: str
+    contact_name: str | None
+    token_hash: str
+    created_at: datetime
+    revoked_at: datetime | None = None
+
+
 @runtime_checkable
 class Store(Protocol):
     # --- écritures : asynchrones côté implémentation, jamais bloquantes, jamais d'exception ---
@@ -93,6 +106,8 @@ class Store(Protocol):
 
     def save_share(self, share: ShareRecord, change: ShareChangeRecord | None = None) -> None: ...
 
+    def save_link(self, link: LinkRecord) -> None: ...
+
     def purge_closed_incidents(self, older_than: datetime) -> None: ...
 
     # --- lectures : au démarrage seulement ---
@@ -101,6 +116,8 @@ class Store(Protocol):
     def load_incidents(self, *, open_only: bool = False) -> list[IncidentRecord]: ...
 
     def load_shares(self) -> list[ShareRecord]: ...
+
+    def load_links(self) -> list[LinkRecord]: ...
 
     # --- cycle de vie ---
     def flush(self, timeout_s: float = 5.0) -> bool:
@@ -125,6 +142,9 @@ class NullStore:
     def save_share(self, share: ShareRecord, change: ShareChangeRecord | None = None) -> None:
         return None
 
+    def save_link(self, link: LinkRecord) -> None:
+        return None
+
     def purge_closed_incidents(self, older_than: datetime) -> None:
         return None
 
@@ -135,6 +155,9 @@ class NullStore:
         return []
 
     def load_shares(self) -> list[ShareRecord]:
+        return []
+
+    def load_links(self) -> list[LinkRecord]:
         return []
 
     def flush(self, timeout_s: float = 5.0) -> bool:
@@ -154,6 +177,7 @@ class MemoryStore(NullStore):
         self.incidents: dict[tuple[str, datetime], IncidentRecord] = {}
         self.shares: dict[str, ShareRecord] = {}
         self.share_changes: list[ShareChangeRecord] = []
+        self.links: dict[str, LinkRecord] = {}
 
     def save_ride(self, ride: RideRecord) -> None:
         self.rides[ride.ride_id] = ride
@@ -168,6 +192,9 @@ class MemoryStore(NullStore):
         self.shares[share.ride_id] = share
         if change is not None:
             self.share_changes.append(change)
+
+    def save_link(self, link: LinkRecord) -> None:
+        self.links[link.link_id] = link
 
     def purge_closed_incidents(self, older_than: datetime) -> None:
         self.incidents = {
@@ -185,3 +212,6 @@ class MemoryStore(NullStore):
 
     def load_shares(self) -> list[ShareRecord]:
         return list(self.shares.values())
+
+    def load_links(self) -> list[LinkRecord]:
+        return list(self.links.values())

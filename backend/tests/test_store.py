@@ -18,6 +18,7 @@ import pytest
 from app.core.pg_store import MIGRATIONS, PostgresStore, StoreError, migrate, open_store
 from app.core.store import (
     IncidentRecord,
+    LinkRecord,
     MemoryStore,
     NullStore,
     RideEventRecord,
@@ -136,6 +137,15 @@ def test_share_settings_round_trip_and_the_change_is_recorded(store):
     assert store.flush()
     (share,) = store.load_shares()
     assert (share.mode, share.share_position) == ("never", False)
+
+
+def test_link_round_trip_keeps_hashes_only_and_a_revocation_updates_in_place(store):
+    store.save_link(LinkRecord("l1", "alice", "proche-1", "Maman", "hash-token", T0))
+    store.save_link(LinkRecord("l1", "alice", "proche-1", "Maman", "hash-token", T0, T0 + timedelta(minutes=2)))
+    assert store.flush()
+    (link,) = store.load_links()
+    assert (link.link_id, link.passenger_id, link.contact_id, link.token_hash) == ("l1", "alice", "proche-1", "hash-token")
+    assert link.contact_name == "Maman" and link.revoked_at == T0 + timedelta(minutes=2)
 
 
 def test_old_closed_incidents_are_purged_but_open_ones_never(store):

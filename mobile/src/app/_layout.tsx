@@ -47,6 +47,7 @@ export default function RootLayout() {
         <Stack.Screen name="passager/confirmation" options={{ title: 'Confirmation' }} />
         <Stack.Screen name="passager/dernier-metre" options={{ title: 'Votre chauffeur' }} />
         <Stack.Screen name="passager/trajet" options={{ title: 'Trajet' }} />
+        <Stack.Screen name="passager/proche" options={{ title: 'Mon proche' }} />
         {/* L'espace chauffeur a sa propre pile et son propre en-tête (chauffeur/_layout.tsx, E). */}
         <Stack.Screen name="chauffeur" options={{ headerShown: false }} />
         <Stack.Screen name="proche/index" options={{ title: 'Proche' }} />

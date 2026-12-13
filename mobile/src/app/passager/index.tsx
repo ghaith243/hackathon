@@ -14,6 +14,7 @@ import { announce } from '@/a11y/announce';
 import * as haptics from '@/a11y/haptics';
 import { PROXIMITY_START_M } from '@/a11y/proximity';
 import { AppText } from '@/components/ui/AppText';
+import { BigButton } from '@/components/ui/BigButton';
 import { VoiceSurface } from '@/components/VoiceSurface';
 import { distanceM } from '@/geo';
 import { RIDE_STATE_LABELS } from '@/labels';
@@ -22,7 +23,9 @@ import { type RideStore, useRideStore, WAITING_FOR_CAR } from '@/store/rideStore
 import { colors, fonts, fontSize, spacing } from '@/theme';
 import { say } from '@/voice/answers';
 
-const WELCOME = 'Bonjour, je suis Rafik. Maintenez l’écran n’importe où, et dites-moi où vous voulez aller.';
+const WELCOME =
+  'Bonjour, je suis Rafik. Maintenez l’écran n’importe où, et dites-moi où vous voulez aller. ' +
+  'Pour donner un code à votre proche de confiance, touchez l’écran deux fois.';
 /** Laisse TalkBack / VoiceOver lire le titre de l'écran avant l'accueil (valeur à ajuster sur téléphone). */
 const WELCOME_DELAY_MS = 700;
 
@@ -35,6 +38,11 @@ function lastMeterDue(s: RideStore): boolean {
   if (!s.rideState || !WAITING_FOR_CAR.has(s.rideState)) return false;
   if (s.rideState === 'driver_arrived' || s.lastMeter || s.lastMeterGuide) return true;
   return !!s.vehicle && distanceM(s.vehicle, s.acceptedPickup ?? DEMO_PICKUP) <= PROXIMITY_START_M;
+}
+
+/** Ouvre l'écran du code pour le proche : deux touches, action du lecteur d'écran, commande vocale ou bouton. */
+function openContactCode(): void {
+  router.push('/passager/proche');
 }
 
 export default function PassengerHomeScreen() {
@@ -95,7 +103,10 @@ export default function PassengerHomeScreen() {
   const stateLabel = rideState ? RIDE_STATE_LABELS[rideState] : 'Connexion au serveur';
 
   return (
-    <VoiceSurface label={`Rafik. Course : ${stateLabel}.`}>
+    <VoiceSurface
+      label={`Rafik. Course : ${stateLabel}.`}
+      onDoubleTap={openContactCode}
+      actions={[{ name: 'contact_code', label: 'Donner un code à mon proche', run: openContactCode }]}>
       <AppText variant="caption" style={styles.kicker}>
         RAFIK · VOTRE ASSISTANT
       </AppText>
@@ -107,6 +118,12 @@ export default function PassengerHomeScreen() {
         <AppText variant="caption">{stateLabel}</AppText>
       </View>
       {configProblem && <AppText style={styles.problem}>{configProblem}</AppText>}
+      <BigButton
+        variant="quiet"
+        label="Mon proche de confiance"
+        accessibilityHint="Ouvre l’écran qui donne un code à votre proche pour qu’il suive votre trajet."
+        onPress={openContactCode}
+      />
     </VoiceSurface>
   );
 }
