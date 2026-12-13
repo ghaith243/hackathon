@@ -4,27 +4,65 @@
  * Toutes les valeurs sont FICTIVES (noms, plaque, heures, distances), choisies pour la démo.
  */
 
+export type Point = { x: number; y: number };
+
 export const DEMO_TRIP = {
   passengerName: 'Amira',
   destination: 'Clinique Pasteur',
-  arrivalTime: '14 h 24',
+  arrivalTime: '14:24',
+  etaMin: 9,
+  lastUpdate: 'il y a 4 s',
+  /** Part du trajet déjà faite (0 → 1). */
+  progress: 0.55,
   driverName: 'Karim',
   car: 'Peugeot 301 grise',
   plate: '123 TU 4567',
   steps: [
-    { id: 'ordered', label: 'Course commandée', time: '14 h 02', done: true },
-    { id: 'boarded', label: 'Montée confirmée avec le code', time: '14 h 09', done: true },
-    { id: 'arrival', label: 'Arrivée prévue', time: '14 h 24', done: false },
+    { id: 'ordered', label: 'Commandée', time: '14:02' },
+    { id: 'boarded', label: 'Montée · code ✓', time: '14:09' },
+    { id: 'arrival', label: 'Arrivée', time: '14:24' },
   ],
+  /** Trajet dessiné sur la carte, en fractions de la carte (0 → 1). */
+  route: [
+    { x: 0.15, y: 0.82 },
+    { x: 0.34, y: 0.7 },
+    { x: 0.51, y: 0.5 },
+    { x: 0.7, y: 0.36 },
+    { x: 0.82, y: 0.22 },
+  ] as Point[],
+  /** Index du point de la voiture dans `route`. */
+  carAt: 2,
 } as const;
 
 export const DEMO_ALERT = {
   title: 'Le trajet d’Amira s’écarte de l’itinéraire',
+  since: 'depuis 14:16 · il y a 2 min',
+  deviation: '≈ 600 m d’écart',
+  /** Chaîne d'escalade : qui a été prévenu et où elle en est. */
+  chain: [
+    { id: 'passenger', step: '1', who: 'Amira', status: 'pas de réponse', state: 'missed' },
+    { id: 'driver', step: '✓', who: 'Karim', status: 'a répondu', state: 'done' },
+    { id: 'contact', step: '3', who: 'Vous', status: 'maintenant', state: 'current' },
+    { id: 'operator', step: '4', who: 'Opérateur', status: 'suit aussi', state: 'watching' },
+  ] as const,
   facts: [
-    { label: 'Écart', value: 'environ 600 m de l’itinéraire prévu' },
-    { label: 'Depuis', value: '14 h 16' },
-    { label: 'Question de Rafik', value: 'posée à 14 h 17, sans réponse après 20 secondes' },
+    { label: 'Question de Rafik', value: '14:17 · sans réponse en 20 s' },
+    { label: 'Chauffeur', value: '« Route barrée, détour » · 14:18' },
   ],
+  planned: [
+    { x: 0.12, y: 0.76 },
+    { x: 0.36, y: 0.68 },
+    { x: 0.52, y: 0.5 },
+    { x: 0.72, y: 0.34 },
+    { x: 0.82, y: 0.2 },
+  ] as Point[],
+  actual: [
+    { x: 0.12, y: 0.76 },
+    { x: 0.3, y: 0.62 },
+    { x: 0.44, y: 0.46 },
+    { x: 0.4, y: 0.62 },
+    { x: 0.28, y: 0.7 },
+  ] as Point[],
 } as const;
 
 /**
