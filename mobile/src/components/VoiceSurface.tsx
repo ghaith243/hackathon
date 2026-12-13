@@ -16,7 +16,7 @@
  * Ce composant ne décide rien : il transmet les gestes au moteur de parole (src/voice/talk.ts) et à l'écran.
  */
 
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import {
   type AccessibilityActionEvent,
   Pressable,
@@ -24,16 +24,18 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { announce, isScreenReaderOn, stopSpeaking } from '@/a11y/announce';
 import { useTapCounter } from '@/a11y/gestures';
 import * as haptics from '@/a11y/haptics';
 import { AppText } from '@/components/ui/AppText';
-import { type MicMode, VoiceOrb } from '@/components/VoiceOrb';
+import { VoiceMic, type VoiceMode } from '@/components/VoiceMic';
 import { useRideStore } from '@/store/rideStore';
 import { colors, fonts, fontSize, MIN_TOUCH, radius, spacing } from '@/theme';
 import { say } from '@/voice/answers';
+import { isRafikSpeaking, onRafikSpeaking } from '@/voice/level';
 import { playHeld } from '@/voice/speaker';
 import { usePassengerTalk } from '@/voice/talk';
 
@@ -89,6 +91,8 @@ export function VoiceSurface({
   const [writing, setWriting] = useState(false);
   const [draft, setDraft] = useState('');
   const holding = useRef(false);
+  const [rafikSpeaking, setRafikSpeaking] = useState(isRafikSpeaking);
+  useEffect(() => onRafikSpeaking(setRafikSpeaking), []);
 
   const repeat = () => {
     haptics.tap();
@@ -166,8 +170,9 @@ export function VoiceSurface({
   };
 
   const recording = talk.phase === 'recording';
-  const mode: MicMode = recording ? 'listening' : talk.waiting || talk.phase === 'sending' ? 'thinking' : 'idle';
-  const orbText = recording ? 'Je vous\nécoute' : mode === 'thinking' ? 'Je\nréfléchis' : 'Rafik';
+  const thinking = talk.waiting || talk.phase === 'sending';
+  const mode: VoiceMode = recording ? 'listening' : thinking ? 'thinking' : rafikSpeaking ? 'speaking' : 'idle';
+  const stateText = { listening: 'Je vous écoute', thinking: 'Je réfléchis', speaking: 'Rafik parle', idle: 'Rafik' }[mode];
   const howTo = recording
     ? 'Je vous écoute. Touchez deux fois pour envoyer.'
     : 'Touchez deux fois pour parler, puis encore deux fois pour envoyer.';
@@ -194,14 +199,17 @@ export function VoiceSurface({
         onPress={onPress}>
         <View style={styles.top}>{children}</View>
         <View style={[styles.orbZone, compact && styles.orbZoneCompact]}>
-          <View style={compact && styles.orbCompact}>
-            <VoiceOrb mode={mode} text={orbText} pressed={pressed || recording} />
+          <View style={[styles.mic, compact && styles.micCompact]}>
+            <VoiceMic mode={mode} text={stateText} pressed={pressed || recording} />
           </View>
         </View>
         <View style={styles.captionZone}>
-          <AppText style={[styles.caption, compact && styles.captionCompact]} numberOfLines={compact ? 4 : 6}>
-            {recording ? '…' : (caption?.text ?? 'Maintenez l’écran et parlez.')}
-          </AppText>
+          {/* Chaque nouvelle phrase arrive d'en bas : on voit qu'elle est nouvelle. */}
+          <Animated.View key={recording ? 'rec' : (caption?.at ?? 0)} entering={FadeInDown.springify().damping(18).stiffness(180)}>
+            <AppText style={[styles.caption, compact && styles.captionCompact]} numberOfLines={compact ? 4 : 6}>
+              {recording ? '…' : (caption?.text ?? 'Maintenez l’écran et parlez.')}
+            </AppText>
+          </Animated.View>
           <AppText variant="caption" style={styles.help}>
             {help}
           </AppText>
@@ -247,9 +255,10 @@ const styles = StyleSheet.create({
   surface: { flex: 1, padding: spacing.lg, gap: spacing.md },
   top: { gap: spacing.md },
   orbZone: { flexGrow: 1, alignItems: 'center', justifyContent: 'center' },
-  // L'orbe garde sa taille de dessin (ondes comprises) et est réduite à 45 % : même animation, moins de place.
   orbZoneCompact: { flexGrow: 1, minHeight: 150, overflow: 'visible' },
-  orbCompact: { transform: [{ scale: 0.45 }], margin: -90 },
+  mic: { width: '100%' },
+  // Écran chargé : micro et vague réduits à 72 %, même animation, moins de place.
+  micCompact: { transform: [{ scale: 0.72 }], marginVertical: -26 },
   captionZone: { gap: spacing.sm, paddingBottom: spacing.sm },
   caption: {
     fontFamily: fonts.textBold,

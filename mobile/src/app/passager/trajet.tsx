@@ -21,6 +21,7 @@
 import { router, useIsFocused } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import Animated, { FadeInDown, FadeOut } from 'react-native-reanimated';
 
 import { DISTRESS_TAPS } from '@/a11y/gestures';
 import { AppText } from '@/components/ui/AppText';
@@ -161,7 +162,7 @@ export default function TripScreen() {
   const overlay = (
     <View style={styles.bottom}>
       {open && (
-        <View style={styles.answers}>
+        <Animated.View style={styles.answers} entering={FadeInDown.springify().damping(18).stiffness(180).delay(60)}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={yes?.label ?? 'Oui'}
@@ -176,7 +177,7 @@ export default function TripScreen() {
             style={({ pressed }) => [styles.answer, styles.answerNo, pressed && styles.pressed]}>
             <AppText style={styles.answerNoText}>{no?.label ?? 'Non'}</AppText>
           </Pressable>
-        </View>
+        </Animated.View>
       )}
       <EmergencyHold onFire={sendDistress} />
     </View>
@@ -203,11 +204,15 @@ export default function TripScreen() {
       </AppText>
 
       {open && question ? (
-        <View style={styles.card} accessibilityLiveRegion="assertive">
+        <Animated.View
+          style={styles.card}
+          accessibilityLiveRegion="assertive"
+          entering={FadeInDown.springify().damping(18).stiffness(180)}
+          exiting={FadeOut.duration(180)}>
           <AppText style={styles.cardKicker}>VÉRIFICATION</AppText>
           <AppText style={styles.cardText}>{question.text}</AppText>
           <AppText style={styles.cardTimer}>Réponse attendue · {secondsLeft} s</AppText>
-        </View>
+        </Animated.View>
       ) : (
         <View style={styles.eta}>
           <AppText style={styles.etaNumber}>

@@ -24,6 +24,7 @@ import { AccessibilityInfo, Platform } from 'react-native';
 
 import * as haptics from '@/a11y/haptics';
 import { isFullyRecorded, matchPhrase, partsOf, renderText } from '@/voice/phrases';
+import { setRafikSpeaking } from '@/voice/level';
 import { getVoiceSettings, SPEED_RATE } from '@/voice/settings';
 
 export type Priority = 'urgent' | 'normal' | 'info';
@@ -215,6 +216,7 @@ function interruptCurrent(): void {
   generation += 1;
   current?.onDone?.();
   current = null;
+  setRafikSpeaking(false); // la suite de la file, s'il y en a une, le remet à vrai
   cancelAudio?.();
   Speech.stop().catch(() => {});
   try {
@@ -233,8 +235,12 @@ async function next(): Promise<void> {
     item.onDone?.();
     item = queue.shift();
   }
-  if (!item) return;
+  if (!item) {
+    setRafikSpeaking(false);
+    return;
+  }
   current = item;
+  setRafikSpeaking(true);
   const mine = generation;
   for (const segment of item.segments) {
     if (mine !== generation) return; // coupé : la suite appartient à un autre message

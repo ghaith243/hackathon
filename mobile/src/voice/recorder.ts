@@ -30,6 +30,7 @@ import { Platform } from 'react-native';
 
 import { announce, stopSpeaking } from '@/a11y/announce';
 import type { AudioFormat } from '@/protocol';
+import { resetMicLevel, setMicLevelDb } from '@/voice/level';
 
 export const MAX_RECORDING_MS = 15_000;
 export const MIN_RECORDING_MS = 800;
@@ -67,6 +68,7 @@ export function useVoiceRecorder(options: { onAutoStop?: () => void } = {}) {
   const stopPolling = () => {
     if (poll.current) clearInterval(poll.current);
     poll.current = null;
+    resetMicLevel();
   };
 
   useEffect(() => stopPolling, []);
@@ -113,6 +115,7 @@ export function useVoiceRecorder(options: { onAutoStop?: () => void } = {}) {
         if (typeof status.metering === 'number') {
           peakDb.current = Math.max(peakDb.current ?? -160, status.metering);
         }
+        setMicLevelDb(status.metering); // la vague de voix à l'écran
         if (Date.now() - startedAt.current >= MAX_RECORDING_MS) {
           stopPolling();
           onAutoStop.current?.();
