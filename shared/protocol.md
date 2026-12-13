@@ -211,9 +211,11 @@ Si la démo est désactivée côté serveur, la réponse est `error` `forbidden`
 
 | Champ | Type | |
 |---|---|---|
-| `scenario` | `"approach"` \| `"deviation"` \| `"breakdown"` \| `"shock"` \| `"reset"` | voir ci-dessous |
+| `scenario` | `"approach"` \| `"start"` \| `"deviation"` \| `"breakdown"` \| `"shock"` \| `"reset"` | voir ci-dessous |
 
 - `approach` : la course repart à `driver_en_route` et le véhicule rejoue un trajet d'approche vers le point de prise en charge ; le serveur publie `driver_approaching` (distance_m) sous 50 m. Trajet fictif en attendant celui de F.
+- `start` (ajout B) : « Démarrer la course » du chauffeur. Après `approach` : `driver_arrived` → `picked_up` → `in_progress`, puis rejeu du trajet normal ; sinon équivalent à `reset`.
+- Fin de rejeu (ajout B) : l'approche terminée fait passer la course à `driver_arrived` ; le trajet normal terminé (sans détour, panne ni choc) la fait passer à `arrived`.
 - `deviation` : le véhicule bascule sur un trajet qui s'écarte de l'itinéraire puis de la destination.
 - `breakdown` : le véhicule s'arrête et une `driver_declaration` de type `breakdown` est émise (côté chauffeur).
 - `shock` : un `impact_hint` fort est émis (côté passager) et le véhicule s'arrête.
@@ -469,3 +471,21 @@ Même chose en `GET /speech?phrase_id=…&slots=<objet JSON encodé>` : un lecte
 
 Phrases de l'appli elle-même (accueil, erreurs, dernier mètre, états) et questions de sûreté : ajoutées au catalogue (`backend/app/agents/phrases_app_data.py`), identifiants `app_*` et `safety_*` ; l'appli retrouve la phrase par son texte. Le serveur ne fait que PRONONCER (Gemini TTS) le texte darija écrit à l'avance (`backend/app/agents/phrases_darija.py`,
 à faire relire) : aucun texte libre n'est accepté. Activation : `RAFIK_TTS_ENGINE=gemini` dans `backend/.env`.
+
+## 6. Salle de contrôle de la démo : `/salle` (ajout B, hors WebSocket, seulement si `RAFIK_DEMO` actif)
+
+Page projetée en classe (`http://<PC>:8000/salle`) : carte OpenStreetMap (Leaflet, tuiles chargées depuis internet), escalade N1 → N4,
+décisions des agents, boutons des scénarios. Elle rejoint la course par `/ws` comme deux clients ordinaires (`driver` et
+`trusted_contact`, `user_id` `salle-…`) : **aucun message WebSocket nouveau**. Le bouton « le chauffeur fait un détour » envoie le
+`driver_declaration` normal par la connexion chauffeur de la salle.
+
+| Route | Réponse |
+|---|---|
+| `GET /salle` | la page HTML |
+| `GET /salle/routes` | `{planned, deviated, approach: [[lat, lon], …], pickup, destination: [lat, lon], landmarks: [{name, lat, lon}]}` (trajets FICTIFS de la démo) |
+| `GET /salle/etat/{ride_id}` | `{mode: "normal" \| "degraded", level: "none" \| "info" \| "watch" \| "alert" \| "emergency", ai_on: bool}` (lecture seule) |
+| `GET /salle/ia` | `{on: bool}` |
+| `POST /salle/ia` | corps `{on: bool}` (champ en trop : `422`) : `false` coupe l'IA, `true` la rallume |
+
+« Couper l'IA » : chaque appel LLM qui décide (`chat`, `generate_json`) échoue comme une vraie panne (`LLMUnavailableError`) ; la
+transcription de la voix n'est pas coupée. Pas d'authentification : hackathon uniquement (`RAFIK_DEMO=0` retire ces routes).

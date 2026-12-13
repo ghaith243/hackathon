@@ -38,6 +38,15 @@ export const DEMO_REQUEST: DriverRequest = {
   side: 'droite',
 };
 
+/**
+ * Point de prise en charge de la course de démo du serveur (premier point de backend/app/geo/data/route_normal.json,
+ * vers lequel converge route_approach.json). Sert à afficher la distance réelle de la voiture rejouée.
+ */
+export const DEMO_PICKUP = { lat: 36.8065, lon: 10.1815 } as const;
+
+/** Sous cette distance, la voiture est « sur place » (même seuil que le guidage du dernier mètre du serveur). */
+export const ON_SITE_M = 50;
+
 /** « 7,642 DT » : virgule décimale et millimes, comme sur un ticket tunisien. */
 export function formatDt(amount: number): string {
   return `${amount.toFixed(3).replace('.', ',')} DT`;

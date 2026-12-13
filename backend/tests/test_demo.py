@@ -42,6 +42,8 @@ from app.protocol import (
     DemoTrigger,
     DriverDeclaration,
     ImpactHint,
+    Place,
+    RideState,
     Role,
     parse_client_message,
     parse_server_message,
@@ -851,3 +853,74 @@ def test_demo_options_from_environment(monkeypatch):
         monkeypatch.setenv("RAFIK_DEMO_SPEED", bad)
         with pytest.raises(ValueError):
             DemoOptions.from_env()
+
+
+# --------------------------------------------------------------------------- #
+# fin de course et « Démarrer la course » (ajout B)
+# --------------------------------------------------------------------------- #
+
+
+def _states(w: World) -> list[str]:
+    return [m["state"] for m in w.messages(Role.PASSENGER, "ride_state")]
+
+
+async def _drive_to_the_end(w: World) -> None:
+    """Fait rouler le rejeu jusqu'à son dernier point, puis laisse la fin de course s'appliquer."""
+    await w.time.tick(500)
+    for _ in range(50):
+        await asyncio.sleep(0)
+    await w.bus.drain()
+
+
+def test_the_normal_trip_ends_with_the_ride_arrived():
+    async def scenario(w: World):
+        await w.trigger(S.RESET)
+        await _drive_to_the_end(w)
+        return _states(w)
+
+    assert run(scenario)[-1] == "arrived"
+
+
+def test_a_deviated_trip_is_never_declared_arrived():
+    async def scenario(w: World):
+        await w.trigger(S.RESET)
+        await w.trigger(S.DEVIATION)
+        await _drive_to_the_end(w)
+        return _states(w)
+
+    assert "arrived" not in run(scenario)
+
+
+def test_approach_then_start_boards_the_passenger_and_drives_to_the_destination():
+    async def scenario(w: World):
+        await w.trigger(S.APPROACH)
+        await _drive_to_the_end(w)
+        after_approach = _states(w)
+        result = await w.trigger(S.START)
+        await _drive_to_the_end(w)
+        return after_approach, result, _states(w)
+
+    after_approach, result, states = run(scenario)
+    assert after_approach[-1] == "driver_arrived"
+    assert result.applied
+    assert states[len(after_approach):] == ["picked_up", "in_progress", "arrived"]
+
+
+def test_start_without_approach_is_a_fresh_ride():
+    async def scenario(w: World):
+        result = await w.trigger(S.START)
+        return result
+
+    assert run(scenario).ride_state == "in_progress"
+
+
+def test_accepting_a_just_confirmed_ride_continues_it_without_a_new_request():
+    async def scenario(w: World):
+        w.demos._rides.create(w.ride, passenger_id="p", destination=Place(lat=NORMAL.points[-1][0], lon=NORMAL.points[-1][1]), price_millimes=1000, planned_route=NORMAL.points)
+        await w.demos._rides.transition(w.ride, RideState.DRIVER_ASSIGNED, driver_id="d")
+        before = len(_states(w))
+        await w.trigger(S.APPROACH)
+        await _drive_to_the_end(w)
+        return _states(w)[before:]
+
+    assert run(scenario) == ["driver_en_route", "driver_arrived"]

@@ -29,7 +29,7 @@ from ..core.rooms import RoomManager
 from ..protocol import AnyClientMessage, DriverDeclaration, ImpactHint, Place, Role, RideState
 from .approach import ApproachTracker
 from .monitor import MonitorConfig, Publisher, RideMonitor
-from .replay import ALLOWED_FACTORS, DATA_DIR, DEFAULT_INTERVAL_S, GpsReplayer, Route, load_route
+from .replay import ALLOWED_FACTORS, DATA_DIR, DEFAULT_INTERVAL_S, GpsReplayer, ReplayState, Route, load_route
 
 logger = logging.getLogger("rafik.demo")
 
@@ -63,6 +63,7 @@ class DemoScenario(StrEnum):
     BREAKDOWN = "breakdown"
     SHOCK = "shock"
     APPROACH = "approach"
+    START = "start"  # le chauffeur a fait monter le passager : prise en charge, puis trajet jusqu'à la destination
     RESET = "reset"
 
 
@@ -117,6 +118,7 @@ class _Session:
     monitor: RideMonitor | None  # None pendant l'approche (pas encore de trajet à surveiller)
     active: set[DemoScenario]
     approach: bool = False  # session « chauffeur en route vers le passager » plutôt que « trajet en cours »
+    watcher: asyncio.Task[None] | None = None  # fin du rejeu → chauffeur arrivé (approche) ou course arrivée (trajet)
 
 
 class DemoController:
@@ -158,7 +160,16 @@ class DemoController:
         # Un verrou par course : deux déclenchements simultanés (POST + WebSocket) ne s'entremêlent pas.
         async with self._locks.setdefault(ride_id, asyncio.Lock()):
             session = self._sessions.get(ride_id)
+            if scenario is DemoScenario.START:
+                session = await self._start_trip(ride_id, session)
+                return self._result(ride_id, scenario, True, session)
             want_approach = scenario is DemoScenario.APPROACH
+            if want_approach and self._just_assigned(ride_id, session):
+                # Le chauffeur accepte une course que le passager vient de confirmer : on la CONTINUE (en route),
+                # sans repartir d'une course neuve (le passager n'entend pas « course demandée » une seconde fois).
+                session = await self._continue_to_pickup(ride_id, session)
+                session.active.add(scenario)
+                return self._result(ride_id, scenario, True, session)
             if scenario is DemoScenario.RESET or session is None or session.approach != want_approach:
                 # Un premier déclencheur démarre la course de démo ; passer de l'approche au trajet (ou l'inverse)
                 # repart d'une course neuve.
@@ -194,6 +205,7 @@ class DemoController:
         """Arrête tous les rejeux (arrêt de l'application)."""
         sessions, self._sessions = list(self._sessions.values()), {}
         for session in sessions:
+            self._stop_watcher(session)
             await session.replayer.stop()
 
     # ------------------------------------------------------------------ interne
@@ -206,6 +218,7 @@ class DemoController:
         pour l'approche), rejeu depuis le début."""
         old = self._sessions.pop(ride_id, None)
         if old is not None:
+            self._stop_watcher(old)
             await old.replayer.stop()  # plus aucune position de l'ancien rejeu ne doit partir
 
         if self._rides.has(ride_id):
@@ -228,6 +241,9 @@ class DemoController:
                 ride_id, target, driver_id=DEMO_DRIVER_ID if target is RideState.DRIVER_ASSIGNED else None
             )
 
+        return self._start_replay(ride_id, approach=approach)
+
+    def _start_replay(self, ride_id: str, *, approach: bool) -> _Session:
         monitor = None if approach else RideMonitor(ride_id, self._normal.points, self._normal.points[-1], self._publish, self._monitor_config)
         replayer = GpsReplayer(
             ride_id,
@@ -242,7 +258,66 @@ class DemoController:
         session = _Session(replayer=replayer, monitor=monitor, active=set(), approach=approach)
         self._sessions[ride_id] = session
         replayer.start()
+        session.watcher = asyncio.get_running_loop().create_task(
+            self._finish_when_replay_ends(ride_id, session), name=f"demo-end-{ride_id}"
+        )
         return session
+
+    def _just_assigned(self, ride_id: str, session: _Session | None) -> bool:
+        if not self._rides.has(ride_id) or self._rides.get(ride_id).state is not RideState.DRIVER_ASSIGNED:
+            return False
+        return session is None or not session.approach
+
+    async def _continue_to_pickup(self, ride_id: str, session: _Session | None) -> _Session:
+        if session is not None:
+            self._sessions.pop(ride_id, None)
+            self._stop_watcher(session)
+            await session.replayer.stop()
+        ride = self._rides.get(ride_id)
+        if ride.pickup is None:
+            ride.pickup = self._pickup()
+        self._approach.forget(ride_id)
+        await self._rides.transition(ride_id, RideState.DRIVER_EN_ROUTE)
+        return self._start_replay(ride_id, approach=True)
+
+    async def _start_trip(self, ride_id: str, session: _Session | None) -> _Session:
+        """« Démarrer la course » du chauffeur : après l'approche, passager à bord puis trajet ; sinon course neuve."""
+        ride = self._rides.get(ride_id) if self._rides.has(ride_id) else None
+        boarding = (RideState.DRIVER_EN_ROUTE, RideState.DRIVER_ARRIVED)
+        if session is None or not session.approach or ride is None or ride.state not in boarding:
+            return await self._reset(ride_id)
+        self._sessions.pop(ride_id, None)
+        self._stop_watcher(session)
+        await session.replayer.stop()
+        self._approach.forget(ride_id)
+        targets = (RideState.DRIVER_ARRIVED, RideState.PICKED_UP, RideState.IN_PROGRESS)
+        for target in targets[targets.index(ride.state) + 1 if ride.state in targets else 0 :]:
+            await self._rides.transition(ride_id, target)
+        return self._start_replay(ride_id, approach=False)
+
+    async def _finish_when_replay_ends(self, ride_id: str, session: _Session) -> None:
+        """Fin du rejeu, par de vraies transitions : la voiture est au point de prise en charge (approche) ou à la
+        destination (trajet normal). Après un détour, une panne ou un choc, la course n'est PAS déclarée arrivée."""
+        try:
+            await session.replayer.wait()
+            if session.replayer.state is not ReplayState.FINISHED:
+                return  # rejeu arrêté (remise à zéro, démarrage du trajet) : rien à conclure
+            if self._sessions.get(ride_id) is not session or not self._rides.has(ride_id):
+                return
+            state = self._rides.get(ride_id).state
+            if session.approach and state is RideState.DRIVER_EN_ROUTE:
+                await self._rides.transition(ride_id, RideState.DRIVER_ARRIVED)
+            elif not session.approach and not session.active and state is RideState.IN_PROGRESS:
+                await self._rides.transition(ride_id, RideState.ARRIVED)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # la fin de la démo ne doit jamais faire tomber le serveur
+            logger.exception("fin de rejeu de démo non appliquée (course %s)", ride_id)
+
+    @staticmethod
+    def _stop_watcher(session: _Session) -> None:
+        if session.watcher is not None and not session.watcher.done():
+            session.watcher.cancel()
 
     def _pickup(self) -> Place:
         """Point de prise en charge de la démo : le départ du trajet normal (l'approche y converge)."""

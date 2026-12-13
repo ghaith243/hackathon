@@ -164,7 +164,7 @@ class DemoTrigger(_ClientMsg):
     """Commande de démo : rejoue un scénario sur la course de la connexion. Jamais relayée à la salle."""
 
     type: Literal["demo_trigger"] = "demo_trigger"
-    scenario: Literal["deviation", "breakdown", "shock", "approach", "reset"]
+    scenario: Literal["deviation", "breakdown", "shock", "approach", "start", "reset"]
 
 
 class ShareSettings(_ClientMsg):

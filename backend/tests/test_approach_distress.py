@@ -520,7 +520,7 @@ def test_demo_approach_publishes_driver_approaching_once_and_leaves_the_ride_en_
     assert early.distance_m <= 200.0
     assert event.distance_m <= 50.0
     assert event.ride_id == RIDE
-    assert rides.get(RIDE).state is RideState.DRIVER_EN_ROUTE  # la suite appartient à l'orchestrateur
+    assert rides.get(RIDE).state is RideState.DRIVER_ARRIVED  # fin de l'approche rejouée : le chauffeur est là (ajout B)
     assert rides.get(RIDE).pickup is not None
 
 

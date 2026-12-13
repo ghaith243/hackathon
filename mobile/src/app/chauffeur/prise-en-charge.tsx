@@ -8,6 +8,10 @@
  * - « Faire sonner son téléphone » : simulé à cette étape (vibration + annonce), branché au serveur en E-03.
  * - Liste à cocher avec barre de progression : « Démarrer la course » s'allume quand les trois cases sont cochées.
  *   Une règle simple, pas une IA : on ne part pas sans avoir fait les trois gestes.
+ *
+ * Branché sur la vraie course (démo) : la distance est celle de la voiture rejouée par le serveur jusqu'au point de
+ * prise en charge ; « Démarrer la course » envoie `demo_trigger` « start » (passager à bord, trajet jusqu'à la
+ * destination) ; l'état `arrived` du serveur termine la course et ramène à l'attente.
  */
 
 import { useEffect, useState } from 'react';
@@ -31,12 +35,17 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { announce, stopSpeaking } from '@/a11y/announce';
 import * as haptics from '@/a11y/haptics';
-import { DEMO_REQUEST, formatDistance } from '@/chauffeur/demo';
+import { router } from 'expo-router';
+
+import { DEMO_PICKUP, DEMO_REQUEST, formatDistance, ON_SITE_M } from '@/chauffeur/demo';
 import { ProgressBar, RafikVoiceBar } from '@/chauffeur/motion';
 import { DRIVER_BUTTON_HEIGHT, driverColors, driverFont, fonts, motion, radius, spacing } from '@/chauffeur/theme';
 import { PressableScale } from '@/components/ui/PressableScale';
 import { Reveal } from '@/components/ui/Reveal';
+import { distanceM } from '@/geo';
+import { useRideStore } from '@/store/rideStore';
 import { MIN_TOUCH } from '@/theme';
+import { rideSocket } from '@/ws/client';
 
 const request = DEMO_REQUEST;
 
@@ -51,18 +60,46 @@ export default function DriverPickupScreen() {
   const insets = useSafeAreaInsets();
   const [checked, setChecked] = useState<Record<CheckId, boolean>>({ presented: false, code: false, seated: false });
   const [started, setStarted] = useState(false);
+  const rideState = useRideStore((s) => s.rideState);
+  const vehicle = useRideStore((s) => s.vehicle);
+  const onTrip = rideState === 'picked_up' || rideState === 'in_progress';
+  const finished = rideState === 'arrived';
+  /** Distance réelle voiture → passager pendant l'approche ; avant toute position, celle de la démo. */
+  const live = vehicle && !onTrip && !finished ? Math.round(distanceM(vehicle, DEMO_PICKUP)) : null;
+  const shownDistance = live ?? request.closeDistanceM;
+  const onSite = rideState === 'driver_arrived' || (live !== null && live <= ON_SITE_M);
   const doneCount = CHECKS.filter((c) => checked[c.id]).length;
   const allChecked = doneCount === CHECKS.length;
   const canStart = allChecked && !started;
 
   useEffect(() => {
     // Mis à la suite de « Course acceptée » (pas d'interruption) : rien n'est coupé en plein milieu.
-    announce(
-      `${request.passengerName} est à ${request.closeDistanceM} mètres, ${request.pickupLandmark}, à votre ${request.side}. ` +
-        `Annoncez-vous, dites le code ${request.codeWord}, puis proposez votre bras.`,
-    );
+    announce(`Rejoignez ${request.passengerName}, ${request.pickupLandmark}. Code sonore : ${request.codeWord}.`);
     return () => stopSpeaking();
   }, []);
+
+  // Sur place : les gestes d'arrivée, dits une fois.
+  useEffect(() => {
+    if (!onSite || started) return;
+    haptics.attention();
+    announce(
+      `Vous êtes arrivé. ${request.passengerName} est ${request.pickupLandmark}, à votre ${request.side}. ` +
+        `Annoncez-vous, dites le code ${request.codeWord}, puis proposez votre bras.`,
+      { interrupt: true },
+    );
+  }, [onSite, started]);
+
+  // Fin de course : décidée par le serveur (voiture arrivée à destination).
+  useEffect(() => {
+    if (!finished) return;
+    haptics.confirmation();
+    announce(`Course terminée. Vous êtes arrivé à ${request.destination}. Merci.`, { interrupt: true });
+  }, [finished]);
+
+  const backToWaiting = () => {
+    haptics.tap();
+    router.back();
+  };
 
   const ring = () => {
     haptics.confirmation();
@@ -86,6 +123,7 @@ export default function DriverPickupScreen() {
     if (!canStart) return;
     haptics.confirmation();
     setStarted(true);
+    rideSocket.send({ type: 'demo_trigger', scenario: 'start' }); // passager à bord : le serveur lance le trajet
     announce(`Course démarrée. Direction ${request.destination}. Bonne route.`, { interrupt: true });
   };
 
@@ -100,9 +138,9 @@ export default function DriverPickupScreen() {
           <Text
             style={styles.title}
             accessibilityRole="header"
-            accessibilityLabel={`${request.passengerName} est à ${request.closeDistanceM} mètres, ${request.pickupLandmark}, à votre ${request.side}`}>
+            accessibilityLabel={`${request.passengerName} est à ${shownDistance} mètres, ${request.pickupLandmark}, à votre ${request.side}`}>
             {request.passengerName} est à{'\n'}
-            <Text style={styles.titleHero}>{formatDistance(request.closeDistanceM)}</Text>
+            <Text style={styles.titleHero}>{formatDistance(shownDistance)}</Text>
           </Text>
           <Text style={styles.landmark} importantForAccessibility="no" accessibilityElementsHidden>
             {capitalize(request.pickupLandmark)}, à votre <Text style={styles.landmarkSide}>{request.side}</Text>
@@ -151,7 +189,17 @@ export default function DriverPickupScreen() {
           </View>
         </Reveal>
 
-        {started ? (
+        {finished ? (
+          <Animated.View
+            entering={FadeInDown.springify().damping(motion.spring.damping).stiffness(motion.spring.stiffness)}
+            style={styles.startedBanner}
+            accessible
+            accessibilityLiveRegion="polite"
+            accessibilityLabel={`Course terminée à ${request.destination}`}>
+            <Text style={styles.startedTitle}>Course terminée</Text>
+            <Text style={styles.startedText}>Arrivé à {request.destination}</Text>
+          </Animated.View>
+        ) : started ? (
           <Animated.View
             entering={FadeInDown.springify().damping(motion.spring.damping).stiffness(motion.spring.stiffness)}
             style={styles.startedBanner}
@@ -165,7 +213,17 @@ export default function DriverPickupScreen() {
       </ScrollView>
 
       <View style={[styles.actions, { paddingBottom: insets.bottom + spacing.md }]}>
-        <StartButton ready={canStart} started={started} onPress={start} />
+        {finished ? (
+          <PressableScale
+            onPress={backToWaiting}
+            accessibilityRole="button"
+            accessibilityLabel="Terminer et attendre une nouvelle course"
+            style={[styles.button, styles.ring]}>
+            <Text style={[styles.buttonText, styles.ringText]}>Terminer</Text>
+          </PressableScale>
+        ) : (
+          <StartButton ready={canStart} started={started} onPress={start} />
+        )}
       </View>
     </View>
   );

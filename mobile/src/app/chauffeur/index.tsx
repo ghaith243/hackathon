@@ -6,8 +6,12 @@
  * d'un coup d'œil et à décider avec deux très gros boutons. Toucher une consigne la relit ; « Réécouter » relit tout.
  *
  * La voix passe par le haut-parleur unique de l'app (file d'attente, lecteur d'écran respecté) : jamais deux voix.
- * Pas de serveur à cette étape : Accepter ouvre la prise en charge, Refuser met en attente (bouton de démo pour
- * faire revenir une demande). Le branchement au serveur viendra en E-03.
+ * Branché sur la vraie course (course de démo) : la demande n'apparaît que quand le passager a confirmé (état
+ * `driver_assigned`). Accepter lance l'approche de la voiture (`demo_trigger` « approach », permis au chauffeur par le
+ * contrat) et ouvre la prise en charge. Refuser reste local (le contrat n'a pas de refus du chauffeur).
+ * « Simuler une demande » montre la demande sans passager (répétition seule, rien n'est envoyé au serveur).
+ * Le nom, la destination et le prix restent ceux de la démo (src/chauffeur/demo.ts) : le serveur ne les envoie pas
+ * au chauffeur.
  */
 
 import { router } from 'expo-router';
@@ -33,7 +37,9 @@ import { DRIVER_BUTTON_HEIGHT, driverColors, driverFont, fonts, motion, radius, 
 import { PressableScale } from '@/components/ui/PressableScale';
 import { Reveal } from '@/components/ui/Reveal';
 import { MIN_TOUCH } from '@/theme';
+import { useRideStore } from '@/store/rideStore';
 import { sayText } from '@/voice/speaker';
+import { rideSocket } from '@/ws/client';
 
 const request = DEMO_REQUEST;
 const steps = arrivalSteps(request);
@@ -53,6 +59,12 @@ export default function DriverRequestScreen() {
   /** Chaque nouvelle demande (démo) a son numéro : c'est lui qui déclenche la lecture à voix haute. */
   const [requestId, setRequestId] = useState(1);
   const [refused, setRefused] = useState(false);
+  /** Demande montée à la main (« Simuler une demande »), sans passager réel. */
+  const [simulated, setSimulated] = useState(false);
+  const rideState = useRideStore((s) => s.rideState);
+  /** Le passager a confirmé : la plateforme propose la course à ce chauffeur. */
+  const offered = rideState === 'driver_assigned';
+  const showing = !refused && (offered || simulated);
   /** Consigne en cours de lecture (-1 : aucune). */
   const [activeStep, setActiveStep] = useState(-1);
   /** Jeton de lecture : une lecture coupée (bouton, relecture) n'allume plus rien ensuite. */
@@ -85,11 +97,22 @@ export default function DriverRequestScreen() {
     });
   };
 
+  // Une nouvelle course confirmée par un passager efface un refus précédent et se lit à voix haute
+  // (ajustement pendant le rendu, comme le recommande React, plutôt qu'un setState dans un effet).
+  const [seenOffer, setSeenOffer] = useState(offered);
+  if (offered !== seenOffer) {
+    setSeenOffer(offered);
+    if (offered) {
+      setRefused(false);
+      setRequestId((id) => id + 1);
+    }
+  }
+
   useEffect(() => {
-    if (refused) return;
+    if (!showing) return;
     haptics.attention();
     readAll();
-  }, [requestId, refused, readAll]);
+  }, [requestId, showing, readAll]);
 
   // En quittant l'espace chauffeur, la voix s'arrête : pas de consigne lue sur un autre écran.
   useEffect(
@@ -109,6 +132,9 @@ export default function DriverRequestScreen() {
     haptics.confirmation();
     quiet();
     sayText(`Course acceptée. Rendez-vous ${request.pickupLandmark}.`, { flush: true });
+    // Vraie course : la voiture part vers le passager (rejeu d'approche du serveur, guidage du dernier mètre).
+    if (offered) rideSocket.send({ type: 'demo_trigger', scenario: 'approach' });
+    setSimulated(false);
     router.push('/chauffeur/prise-en-charge');
   };
 
@@ -116,16 +142,18 @@ export default function DriverRequestScreen() {
     haptics.tap();
     quiet();
     setRefused(true);
+    setSimulated(false);
     sayText("Course refusée. En attente d'une nouvelle demande.", { flush: true });
   };
 
   const newDemoRequest = () => {
     haptics.tap();
     setRefused(false);
+    setSimulated(true);
     setRequestId((id) => id + 1);
   };
 
-  if (refused) {
+  if (!showing) {
     return (
       <View style={[styles.screen, styles.waiting, { paddingBottom: insets.bottom + spacing.lg }]}>
         <Reveal index={0} style={styles.waitingTop}>
