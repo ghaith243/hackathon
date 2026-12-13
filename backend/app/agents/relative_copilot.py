@@ -120,6 +120,10 @@ class RelativeCopilot:
         if job.sender_role != "trusted_contact" or job.kind != "user_request":
             await self._trace.decision(ctx.course_id, AGENT, "ignored", f"{job.kind} : pas un message du proche")
             return
+        if getattr(job.payload, "reply_to", None):
+            # Réponse à une question (ex. du superviseur) : ce n'est pas une demande de course, et jamais un « oui ».
+            await self._trace.decision(ctx.course_id, AGENT, "ignored", "réponse à une question : pas une demande")
+            return
         session = self._toolbox.session(ctx.course_id)
         # Même verrou que le concierge : une préparation ne croise jamais le « oui » du passager.
         async with session.lock:

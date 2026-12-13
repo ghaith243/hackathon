@@ -66,6 +66,7 @@ ANSWERS: dict[str, Understanding | Exception] = {
                                        (Candidate("lieu-inconnu", "Chez Tata Mounira", "favori", 0.03),),
                                        "3/3", 0.01, "favori absent de l'annuaire"),
     "je vais à la gare": understood("gare-tunis"),
+    "aide moi à commander une course chez le médecin": understood("cabinet-medical-lafayette"),
 }
 
 
@@ -404,3 +405,43 @@ async def test_the_relative_cannot_flood_the_passenger_phone() -> None:
     env.clock.now += timedelta(minutes=3)
     await env.relative_writes(DOCTOR)
     assert len(env.passenger.proposals) == MAX_PROPOSALS + 1
+
+
+# --------------------------------------------------------------------------- #
+# Messages du proche qui ne sont pas des demandes de course, ou pas des urgences
+# --------------------------------------------------------------------------- #
+
+
+@async_test
+async def test_a_reply_of_the_relative_to_a_question_is_never_a_ride_order() -> None:
+    env = Env()
+
+    await env.orchestrator.handle_message(COURSE, "trusted_contact", UserRequest(modality="text", text=DOCTOR, reply_to="q-9"))
+    await env.orchestrator.drain()
+
+    assert env.passenger.proposals == [] and env.relative.told == []  # ni proposition, ni réponse au proche
+
+
+@async_test
+async def test_a_help_word_written_by_the_relative_is_a_request_not_a_distress() -> None:
+    env = Env()
+    alarms: list[object] = []
+
+    async def record(signal: object) -> None:
+        alarms.append(signal)
+
+    env.orchestrator._on_emergency = record  # noqa: SLF001 — on observe seulement l'alarme
+
+    await env.relative_writes("aide moi à commander une course chez le médecin")
+
+    assert alarms == []
+    [proposal] = env.passenger.proposals
+    assert proposal.requested_by == "trusted_contact"
+
+
+def test_the_help_word_rule_listens_to_people_in_the_car_not_to_the_relative() -> None:
+    rule, help_text = EmergencyRule(), UserRequest(modality="text", text="au secours")
+
+    assert rule.check_message(COURSE, "passenger", help_text).kind == "help_keyword"
+    assert rule.check_message(COURSE, "driver", help_text).kind == "help_keyword"  # choix de A : fausse alerte plutôt que manquée
+    assert rule.check_message(COURSE, "trusted_contact", help_text) is None

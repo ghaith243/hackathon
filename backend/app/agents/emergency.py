@@ -76,7 +76,10 @@ class EmergencyRule:
     def check_message(self, course_id: str, sender_role: str, message: Any) -> EmergencySignal | None:
         message_type = getattr(message, "type", "")
         kind = EMERGENCY_MESSAGE_TYPES.get(message_type)
-        if kind is None and self.has_help_keyword(getattr(message, "text", None)):
+        # Mot d'aide : de quelqu'un QUI EST DANS LA VOITURE (passager, ou chauffeur : mieux vaut une fausse alerte, choix
+        # de A). Pas du proche : « aide-moi à commander une course pour maman » est une demande au copilote, pas une
+        # détresse sur la course du passager (elle déclencherait une alerte silencieuse et ferait taire le gardien).
+        if kind is None and str(sender_role) != "trusted_contact" and self.has_help_keyword(getattr(message, "text", None)):
             kind = "help_keyword"
         if kind is None:
             return None
