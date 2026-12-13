@@ -31,9 +31,9 @@ const audioDir = join(mobile, 'assets', 'audio');
 const out = join(mobile, 'src', 'voice', 'catalog.generated.ts');
 
 const PY = `
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("phrases", sys.argv[1])
-m = importlib.util.module_from_spec(spec); sys.modules["phrases"] = m; spec.loader.exec_module(m)
+import importlib, json, pathlib, sys
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parents[2]))  # backend/ : phrases.py importe phrases_app_data.py
+m = importlib.import_module("app.agents.phrases")
 cat = {k: p.fr for k, p in m.PHRASES.items()}
 cat.update({"choice_" + k: v for k, v in m.CHOICE_LABELS.items()})
 print(json.dumps(cat, ensure_ascii=False))

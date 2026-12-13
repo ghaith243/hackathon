@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from .phrases_app_data import APP_PHRASES
+
 MAX_SLOT_CHARS = 120
 MILLIMES_PER_DINAR = 1000
 
@@ -141,6 +143,8 @@ _CATALOGUE = (
         "« {code} ». Proposez votre bras.",
     ),
 )
+# Phrases dites par l'application elle-même et questions de sûreté (français + darija : phrases_app_data.py).
+_CATALOGUE += tuple(_phrase(phrase_id, fr) for phrase_id, (fr, _darija) in APP_PHRASES.items())
 PHRASES: Mapping[str, Phrase] = MappingProxyType({p.id: p for p in _CATALOGUE})
 
 # Libellés des choix fixes d'une question (enregistrés en darija eux aussi).

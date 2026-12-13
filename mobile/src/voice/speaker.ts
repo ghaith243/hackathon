@@ -5,8 +5,10 @@
  *   les parties variables (lieu, prix, minutes) par la synthèse vocale : en arabe si la valeur est écrite en lettres
  *   arabes ET que le téléphone a une voix arabe, sinon en français.
  *   Un seul morceau manque → toute la phrase est dite en français (jamais une moitié darija, une moitié français).
- * - `sayText(texte)` : retrouve le modèle du texte s'il vient du catalogue (même traitement que `say`), sinon le dit
- *   en français.
+ * - Phrase sans enregistrement : son audio darija est demandé au serveur (src/voice/darijaAudio.ts, GET /speech)
+ *   dès son entrée dans la file ; sans réponse à temps, la phrase est dite en français (jamais de silence).
+ * - `sayText(texte)` : découpe le texte en phrases du catalogue (une ou plusieurs à la suite) et dit chacune en
+ *   darija ; un morceau hors catalogue est dit en français.
  * - File d'attente : deux messages ne se chevauchent jamais.
  *     urgent → coupe le message en cours et passe devant (questions de sûreté, sonnerie) ;
  *     normal → attend son tour ;
@@ -23,6 +25,7 @@ import * as Speech from 'expo-speech';
 import { AccessibilityInfo, Platform } from 'react-native';
 
 import * as haptics from '@/a11y/haptics';
+import { prepareDarija } from '@/voice/darijaAudio';
 import { isFullyRecorded, matchPhrase, partsOf, renderText } from '@/voice/phrases';
 import { getVoiceSettings, SPEED_RATE } from '@/voice/settings';
 
@@ -36,7 +39,10 @@ export interface SayOptions {
   flush?: boolean;
 }
 
-type Segment = { kind: 'audio'; source: number; text: string } | { kind: 'tts'; text: string; arabic: boolean };
+type Segment =
+  | { kind: 'audio'; source: number; text: string }
+  | { kind: 'remote'; url: Promise<string | null>; text: string }
+  | { kind: 'tts'; text: string; arabic: boolean };
 
 interface Item {
   segments: Segment[];
@@ -93,7 +99,8 @@ function segmentsFor(phraseId: string, slots: Readonly<Record<string, string>>):
   if (!parts) return null;
   if (!isFullyRecorded(parts)) {
     const text = renderText(phraseId, slots);
-    return text ? [{ kind: 'tts', text, arabic: false }] : null;
+    // Demandé tout de suite : le serveur prépare l'audio pendant que la phrase précédente est dite.
+    return text ? [{ kind: 'remote', url: prepareDarija(phraseId, slots), text }] : null;
   }
   const segments: Segment[] = [];
   for (const p of parts) {
@@ -142,12 +149,41 @@ export function say(phraseId: string, slots: Readonly<Record<string, string>> = 
   return true;
 }
 
-/** Dit un texte : en darija s'il vient du catalogue de B (modèle retrouvé), sinon en français. */
+/** Dit un texte : chaque phrase du catalogue en darija, le reste (hors catalogue) en français. */
 export function sayText(text: string, options: SayOptions = {}): void {
   if (!text.trim()) return;
-  const match = matchPhrase(text);
-  if (match && say(match.phraseId, match.slots, options)) return;
-  enqueue([{ kind: 'tts', text, arabic: false }], text, options);
+  enqueue(textSegments(text), text, options);
+}
+
+/** Fin de phrase dans une valeur : la valeur déborde sur la phrase suivante, la correspondance est fausse. */
+const SENTENCE_BREAK = /[.?!…]\s/;
+
+/**
+ * Découpe en phrases, puis couvre de gauche à droite par le plus long groupe de phrases qui correspond à un
+ * modèle (une phrase du serveur peut en contenir plusieurs). Un morceau sans modèle est dit en français.
+ */
+function textSegments(text: string): Segment[] {
+  const pieces = (text.match(/[^.?!…]+(?:[.?!…]+»?|$)/g) ?? [text]).map((p) => p.trim()).filter(Boolean);
+  const segments: Segment[] = [];
+  let i = 0;
+  while (i < pieces.length) {
+    let taken = 0;
+    for (let j = pieces.length; j > i && taken === 0; j -= 1) {
+      const match = matchPhrase(pieces.slice(i, j).join(' '));
+      if (!match || Object.values(match.slots).some((v) => SENTENCE_BREAK.test(v))) continue;
+      const found = segmentsFor(match.phraseId, match.slots);
+      if (found) {
+        segments.push(...found);
+        taken = j - i;
+      }
+    }
+    if (taken === 0) {
+      segments.push({ kind: 'tts', text: pieces[i], arabic: false });
+      taken = 1;
+    }
+    i += taken;
+  }
+  return segments;
 }
 
 // --- Contrôle ---
@@ -215,9 +251,15 @@ async function next(): Promise<void> {
   void next();
 }
 
-function play(segment: Segment): Promise<void> {
+async function play(segment: Segment): Promise<void> {
   const rate = SPEED_RATE[getVoiceSettings().speed];
-  return segment.kind === 'audio' ? playAudio(segment, rate) : speak(segment.text, segment.arabic, rate);
+  if (segment.kind === 'audio') return playAudio(segment.source, segment.text, rate);
+  if (segment.kind === 'tts') return speak(segment.text, segment.arabic, rate);
+  const mine = generation;
+  const url = await segment.url;
+  if (mine !== generation) return; // coupé pendant l'attente du serveur
+  if (url) return playAudio({ uri: url }, segment.text, rate);
+  return speak(segment.text, false, rate); // pas d'audio darija à temps : en français, jamais de silence
 }
 
 function speak(text: string, arabic: boolean, rate: number): Promise<void> {
@@ -239,7 +281,7 @@ function speak(text: string, arabic: boolean, rate: number): Promise<void> {
   });
 }
 
-function playAudio(segment: Extract<Segment, { kind: 'audio' }>, rate: number): Promise<void> {
+function playAudio(source: number | { uri: string }, text: string, rate: number): Promise<void> {
   return new Promise((resolve) => {
     let finished = false;
     const finish = (fallback: boolean) => {
@@ -249,7 +291,7 @@ function playAudio(segment: Extract<Segment, { kind: 'audio' }>, rate: number): 
       sub?.remove();
       clearTimeout(guard);
       // Enregistrement illisible : on dit le même morceau en français, jamais de silence.
-      if (fallback) void speak(segment.text, false, rate).then(resolve);
+      if (fallback) void speak(text, false, rate).then(resolve);
       else resolve();
     };
     let sub: { remove: () => void } | null = null;
@@ -257,7 +299,7 @@ function playAudio(segment: Extract<Segment, { kind: 'audio' }>, rate: number): 
     cancelAudio = () => finish(false);
     try {
       player ??= createAudioPlayer(null);
-      player.replace(segment.source);
+      player.replace(source);
       player.setPlaybackRate(rate, 'high'); // correction de hauteur : plus vite, pas plus aigu
       sub = player.addListener('playbackStatusUpdate', (status) => {
         if (status.didJustFinish) finish(false);

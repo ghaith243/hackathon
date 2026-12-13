@@ -111,7 +111,7 @@ export interface PassengerAnswer extends ClientBase {
   text?: string;
 }
 
-export type DemoScenario = 'deviation' | 'breakdown' | 'shock' | 'reset';
+export type DemoScenario = 'deviation' | 'breakdown' | 'shock' | 'approach' | 'reset';
 
 /** Commande de démo, appliquée à la course de la connexion. Jamais relayée aux autres clients. */
 export interface DemoTrigger extends ClientBase {

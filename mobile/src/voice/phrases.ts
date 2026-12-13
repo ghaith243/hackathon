@@ -65,7 +65,9 @@ const MATCHERS = Object.entries(CATALOG).map(([id, template]) => {
  * Retrouve le modèle d'un texte reçu. Plusieurs modèles peuvent correspondre (« Course vers X, Y » et
  * « Course vers X, environ Y, tarif indicatif ») : on garde celui qui a le plus de texte fixe, le plus précis.
  */
-export function matchPhrase(text: string): { phraseId: string; slots: Record<string, string> } | null {
+export function matchPhrase(raw: string): { phraseId: string; slots: Record<string, string> } | null {
+  // L'appli écrit l'apostrophe typographique (’), le catalogue du serveur l'apostrophe droite (').
+  const text = raw.replace(/[’‘]/g, "'").replace(/\s+/g, ' ');
   let best: { phraseId: string; slots: Record<string, string>; weight: number } | null = null;
   for (const m of MATCHERS) {
     const found = m.regex.exec(text);

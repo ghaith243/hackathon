@@ -62,7 +62,7 @@ export default function PassengerHomeScreen() {
     if (!rideState) return;
     if (focused && lastAnnouncedState.current !== null && lastAnnouncedState.current !== rideState) {
       haptics.attention();
-      announce(`Course : ${RIDE_STATE_LABELS[rideState]}.`);
+      announce(`${RIDE_STATE_LABELS[rideState]}.`);
     }
     lastAnnouncedState.current = rideState;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- on réagit au changement d'état, pas au focus

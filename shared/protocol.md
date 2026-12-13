@@ -448,3 +448,24 @@ redémarrage. **Un incident ouvert reste ouvert** : il réapparaît dans `GET /o
 après redémarrage du backend » (les minuteries N1 à N3 d'avant l'arrêt ne sont pas rejouées). Les incidents clos sont
 conservés `operator.incident_retention_days` jours (30 par défaut, `safety.json`), jamais un incident ouvert. Les
 positions GPS successives ne sont JAMAIS stockées. Base absente ou coupée : le service continue en mémoire.
+
+## 5. Voix darija de Rafik : `POST /speech` (ajout B, hors WebSocket)
+
+Aucun message WebSocket ne change. Pour une phrase du catalogue fermé (`spoken`, ou phrase retrouvée depuis le texte
+d'une `ride_proposal`, d'une question, d'une trace `say`), le mobile peut demander l'audio darija au serveur :
+
+```
+POST /speech   {"phrase_id": "ride_proposal", "slots": {"lieu": "Clinique Pasteur", "prix": "7 dinars 642", "minutes": "2 minutes"}}
+```
+
+Même chose en `GET /speech?phrase_id=…&slots=<objet JSON encodé>` : un lecteur audio joue l'adresse directement (c'est ce que fait l'appli).
+
+| Réponse | Sens |
+|---|---|
+| `200` `audio/wav` | la phrase dite en darija (mêmes valeurs que le texte français : prix et lieu inchangés) |
+| `404` | `phrase_id` inconnu du catalogue (`backend/app/agents/phrases.py`) ; libellés de boutons : `choice_<id>` |
+| `422` | valeurs refusées (manquantes, en trop, > 120 caractères) ou texte libre |
+| `503` | voix darija désactivée ou pas d'audio en 8 s : le mobile lit `text` avec sa propre voix (« jamais de silence ») |
+
+Phrases de l'appli elle-même (accueil, erreurs, dernier mètre, états) et questions de sûreté : ajoutées au catalogue (`backend/app/agents/phrases_app_data.py`), identifiants `app_*` et `safety_*` ; l'appli retrouve la phrase par son texte. Le serveur ne fait que PRONONCER (Gemini TTS) le texte darija écrit à l'avance (`backend/app/agents/phrases_darija.py`,
+à faire relire) : aucun texte libre n'est accepté. Activation : `RAFIK_TTS_ENGINE=gemini` dans `backend/.env`.

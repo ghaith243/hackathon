@@ -101,7 +101,7 @@ export default function LastMeterScreen() {
     if (crossed === null) return;
     const reminder = crossed <= REMIND_CODE_AT_M ? ` Demandez le code : ${code}.` : '';
     // Une distance dépassée n'est plus dite ; le rappel du code est retenu en mode discret.
-    say(`${crossed} mètres.${reminder}`, false, 'info', reminder !== '');
+    say(`Encore ${crossed} mètres.${reminder}`, false, 'info', reminder !== '');
   }, [rawDistance, guiding, arrived, code]);
 
   // Arrivée du chauffeur, puis montée à bord.

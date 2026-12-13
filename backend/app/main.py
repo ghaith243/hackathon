@@ -42,6 +42,8 @@ from .assembly import (
 )
 from .agents.llm.base import LLMClient
 from .agents.orchestrator import Worker
+from .agents.speech import SpeechService
+from .agents.speech_routes import speech_router
 from .core.envfile import load_env_file
 from .core.rooms import Connection, RoomManager
 from .core.store import Store
@@ -481,6 +483,8 @@ def create_app(
     voice_engine: SpeechToText | None = None,
     dispatch_voice: Dispatch | None = None,
     concierge_journal: DecisionJournal | None = None,
+    speech_service: SpeechService | None = None,
+    speech_prewarm: bool = True,
 ) -> FastAPI:
     """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn.
 
@@ -490,6 +494,9 @@ def create_app(
     s'il est donné, prime sur le fichier (les tests s'en servent).
     `store` : persistance (PostgreSQL via `open_store()` pour l'application réelle). Par défaut AUCUNE : les tests et
     les usages simples restent en mémoire et ne touchent jamais une base par accident.
+    `speech_service` : voix darija (route POST /speech, agents/speech.py). Absente par défaut : la route répond 503
+    et le téléphone parle avec sa propre voix. L'application réelle la lit dans l'environnement (RAFIK_TTS_ENGINE).
+    `speech_prewarm` : prépare au démarrage, en arrière-plan, l'audio des phrases fixes.
     `agents` : branche l'orchestrateur (routage des messages et des événements vers les agents de B). Désactivé par
     défaut (les tests) ; l'application réelle l'active (RAFIK_AGENTS=0 pour le couper). `llm` et `workers` remplacent
     le LLM de l'environnement et les coquilles d'agents (tests, vrais agents de B).
@@ -540,6 +547,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         gateway = load_gateway(os.environ)
+        prewarm: asyncio.Task[None] | None = None
         try:
             _app.state.voice_engine = voice_engine if voice_engine is not None else build_stt(os.environ, gateway)
             _app.state.darija = await asyncio.to_thread(build_pipeline, gateway)
@@ -564,8 +572,15 @@ def create_app(
                 )
                 ctx.orchestrator = ctx.orchestration.orchestrator
             _app.state.orchestrator, _app.state.orchestration = ctx.orchestrator, ctx.orchestration
+            if speech_service is not None and speech_prewarm:
+                # En arrière-plan : le serveur répond tout de suite, les phrases fixes arrivent au fil de l'eau.
+                prewarm = asyncio.create_task(speech_service.prewarm())
             yield
         finally:
+            if prewarm is not None:
+                prewarm.cancel()
+            if speech_service is not None:
+                await speech_service.aclose()
             if ctx.demos is not None:
                 await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
             if ctx.orchestrator is not None:
@@ -592,6 +607,8 @@ def create_app(
         await handle_message(ctx, conn, message, relay=False)
 
     app.include_router(voice_router(lambda: app.state.voice_engine, dispatch_voice or forward_voice))
+    app.state.speech = speech_service
+    app.include_router(speech_router(lambda: app.state.speech))
 
     # CORS ouvert pour le hackathon. `*` interdit les credentials, donc allow_credentials reste False.
     # (CORS concerne le navigateur — aperçu web, upload de voix ; pas les WebSockets natives des téléphones.)
@@ -663,6 +680,10 @@ def __getattr__(name: str):
             from .core.pg_store import open_store
 
             load_env_file()
-            _app = create_app(store=open_store(), agents=os.environ.get("RAFIK_AGENTS", "1").strip() != "0")
+            _app = create_app(
+                store=open_store(),
+                agents=os.environ.get("RAFIK_AGENTS", "1").strip() != "0",
+                speech_service=SpeechService.from_env(os.environ),  # voix darija : RAFIK_TTS_ENGINE=gemini
+            )
         return _app
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

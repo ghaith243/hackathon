@@ -76,11 +76,15 @@ export function onTrace(m: AgentTrace): void {
   speak(m.result, {});
 }
 
-/** Les réponses possibles, dites à voix haute : « Répondez : Ça va, ou : J'ai besoin d'aide. » */
+/**
+ * La question puis les réponses possibles : « Répondez : « Oui, tout va bien » ou « Non, j'ai besoin d'aide ». »
+ * Même forme que les modèles app_answer_2/3/4 du catalogue (backend/app/agents/phrases_app_data.py) : dit en darija.
+ */
 export function questionSpeech(q: GuardianQuestion): string {
   const choices = q.choices.map((c) => `« ${c.label} »`);
+  if (choices.length === 0) return q.text;
   const listed = choices.length > 1 ? `${choices.slice(0, -1).join(', ')} ou ${choices[choices.length - 1]}` : choices[0];
-  return `${q.text} Maintenez l’écran et répondez : ${listed}.`;
+  return `${q.text} Répondez : ${listed}.`;
 }
 
 export function onQuestion(q: GuardianQuestion): void {
