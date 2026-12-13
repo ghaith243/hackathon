@@ -49,7 +49,8 @@ export default function RootLayout() {
         <Stack.Screen name="passager/trajet" options={{ title: 'Trajet' }} />
         {/* L'espace chauffeur a sa propre pile et son propre en-tête (chauffeur/_layout.tsx, E). */}
         <Stack.Screen name="chauffeur" options={{ headerShown: false }} />
-        <Stack.Screen name="proche/index" options={{ title: 'Proche' }} />
+        {/* L'espace du proche a sa propre pile et son propre en-tête (proche/_layout.tsx, E). */}
+        <Stack.Screen name="proche" options={{ headerShown: false }} />
       </Stack>
     </>
   );
