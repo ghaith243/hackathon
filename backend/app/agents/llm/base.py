@@ -29,6 +29,10 @@ Role = Literal["system", "user", "assistant", "tool"]
 class LLMError(Exception):
     """Toute panne de la passerelle LLM. Attraper ce type suffit pour passer en mode dégradé."""
 
+    def __init__(self, message: str = "", *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class LLMTimeoutError(LLMError):
     """Le délai maximal est dépassé (toutes tentatives comprises)."""

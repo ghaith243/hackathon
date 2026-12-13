@@ -19,6 +19,8 @@ from fastapi import FastAPI, Header, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
+from .agents.journal import DecisionJournal
+from .agents.orchestrator import Orchestrator
 from .core.events import (
     DistressReceivedEvent,
     DriverDeclaredEvent,
@@ -30,7 +32,6 @@ from .core.events import (
 from .core.escalation import Link
 from .core.ride import RideRegistry, UnknownRide
 from .core.envfile import load_env_file
-from .core.pg_store import open_store
 from .core.rooms import Connection, RoomManager
 from .core.store import Store
 from .core.sharing import ShareMode, ShareSettings as ShareState, SharingPolicy
@@ -40,6 +41,10 @@ from .geo.filtering import Verdict
 from .geo.live import LiveGeo
 from .geo.providers import get_provider
 from .geo.routing import RoutePlanner
+from .nlu.concierge import PassengerChannel, wire_concierge
+from .nlu.config import build_pipeline, build_stt, load_gateway
+from .nlu.routes import Dispatch, voice_router
+from .nlu.stt.base import SpeechToText
 from .platforms.simulator import SimulatorPlatform
 from .safety.config import SafetySettings, load_settings
 from .safety.guard import EmergencyGuard
@@ -62,6 +67,7 @@ from .protocol import (
     Joined,
     PassengerAnswer,
     Position,
+    RideConfirm,
     Role,
     RideState,
     ShareSettings,
@@ -158,6 +164,8 @@ class AppContext:
     operator: OperatorChannel | None = None  # file d'incidents de l'opérateur humain (N4)
     live_geo: LiveGeo | None = None  # positions d'un vrai téléphone de chauffeur : filtre GPS puis moniteur d'écart
     platform: SimulatorPlatform | None = None  # toute commande de course passe par une plateforme (A-13)
+    orchestrator: Orchestrator | None = None
+    passenger_channel: PassengerChannel | None = None
 
 
 def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: float) -> list[Event]:
@@ -175,12 +183,12 @@ def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: f
     return []
 
 
-async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessage, *, relay: bool = True) -> None:
     """Ce qui se passe quand un message valide (et autorisé) arrive.
 
     1. `demo_trigger` : commande, traitée à part et jamais relayée ;
     2. sinon : événements éventuels publiés sur le bus, puis relais aux autres clients de la salle.
-    L'orchestrateur et les agents viendront s'y brancher ; `rooms.send_to_role` servira par exemple à écrire au proche seul.
+    Les demandes de course sont également transmises au concierge après la garde d'urgence.
     """
     msg.sender_role = conn.role  # on ne fait jamais confiance au client pour dire qui il est
     _close_answered_question(ctx, conn, msg)
@@ -198,6 +206,11 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
         return
     if ctx.guard is not None and await _handle_help_keyword(ctx, conn, msg):
         return  # un appel à l'aide dit à voix haute ou écrit est traité comme une détresse silencieuse : jamais relayé
+    if conn.role == Role.PASSENGER and ctx.orchestrator is not None:
+        if isinstance(msg, Position) and ctx.passenger_channel is not None:
+            ctx.passenger_channel.update_position(conn.ride_id, msg)
+        if isinstance(msg, (UserRequest, RideConfirm, PassengerAnswer)):
+            await ctx.orchestrator.handle_message(conn.ride_id, conn.role.value, msg)
     if isinstance(msg, Position) and conn.role == Role.DRIVER and not await _ingest_driver_position(ctx, conn, msg):
         return  # position rejetée par le filtre GPS : ni relayée ni utilisée (A-12)
     for event in events_for_message(conn.ride_id, msg, ctx.shock_threshold_g):
@@ -205,7 +218,8 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
             await ctx.bus.publish(event)
         except Exception:  # noqa: BLE001 — le relais à la salle ne dépend pas du bus
             logger.exception("publication de %s en échec (ride=%s)", event.type, conn.ride_id)
-    await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
+    if relay:
+        await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
 
 
 def _close_answered_question(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
@@ -396,6 +410,8 @@ async def serve_connection(ws: WebSocket, ctx: AppContext) -> None:
     finally:
         # Couvre déconnexion normale, coupure réseau et erreur imprévue : la salle reste saine.
         rooms.leave(conn)
+        if conn.role == Role.PASSENGER and ctx.passenger_channel is not None:
+            ctx.passenger_channel.drop_position_if_disconnected(conn.ride_id)
 
 
 def create_app(
@@ -406,6 +422,10 @@ def create_app(
     safety: bool = True,
     settings: SafetySettings | None = None,
     store: Store | None = None,
+    *,
+    voice_engine: SpeechToText | None = None,
+    dispatch_voice: Dispatch | None = None,
+    concierge_journal: DecisionJournal | None = None,
 ) -> FastAPI:
     """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn.
 
@@ -437,7 +457,7 @@ def create_app(
     for incident in ctx.operator.restore():  # incident ouvert avant l'arrêt : reste ouvert, visible de l'opérateur
         ctx.sharing.open_incident(incident.ride_id)  # et le proche, s'il y a droit, continue de recevoir
     ctx.live_geo = LiveGeo(rides, bus.publish, filter_config=settings.gps_filter, monitor_config=settings.monitor)
-    ctx.platform = SimulatorPlatform(rides, planner=RoutePlanner(get_provider()))
+    ctx.platform = platform = SimulatorPlatform(rides, planner=RoutePlanner(get_provider()))
     demo = demo if demo is not None else DemoOptions.from_env()
     if demo.enabled:
         ctx.demos = DemoController(
@@ -451,20 +471,41 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        yield
-        if ctx.demos is not None:
-            await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
-        if ctx.safety is not None:
-            await ctx.safety.shutdown()
-        if store is not None:
-            store.flush()  # les dernières écritures partent avant l'arrêt
-            store.close()
+        gateway = load_gateway(os.environ)
+        try:
+            _app.state.voice_engine = voice_engine if voice_engine is not None else build_stt(os.environ, gateway)
+            _app.state.darija = await asyncio.to_thread(build_pipeline, gateway)
+            ctx.passenger_channel = PassengerChannel(rooms)
+            ctx.orchestrator = wire_concierge(
+                _app.state.darija, ctx.passenger_channel, platform, rides, bus,
+                help_keywords=frozenset(settings.help_keywords),
+                journal=concierge_journal,
+            )
+            yield
+        finally:
+            if ctx.demos is not None:
+                await ctx.demos.shutdown()
+            if ctx.orchestrator is not None:
+                await ctx.orchestrator.drain()
+            if ctx.safety is not None:
+                await ctx.safety.shutdown()
+            if gateway is not None:
+                await gateway.aclose()
+            if store is not None:
+                store.flush()
+                store.close()
 
     app = FastAPI(title="Rafik backend", lifespan=lifespan)
     app.state.rooms, app.state.bus, app.state.rides, app.state.demos = rooms, bus, rides, ctx.demos
     app.state.safety, app.state.store = ctx.safety, store
     app.state.sharing, app.state.operator, app.state.platform = ctx.sharing, ctx.operator, ctx.platform
     app.state.live_geo, app.state.settings = ctx.live_geo, settings
+
+    async def forward_voice(ride_id: str, role: str, message: UserRequest) -> None:
+        conn = Connection(ws=_NullSocket(), ride_id=ride_id, role=Role(role))
+        await handle_message(ctx, conn, message, relay=False)
+
+    app.include_router(voice_router(lambda: app.state.voice_engine, dispatch_voice or forward_voice))
 
     # CORS ouvert pour le hackathon. `*` interdit les credentials, donc allow_credentials reste False.
     # (CORS concerne le navigateur — aperçu web, upload de voix ; pas les WebSockets natives des téléphones.)
@@ -522,6 +563,8 @@ def __getattr__(name: str):
     global _app
     if name == "app":
         if _app is None:
+            from .core.pg_store import open_store
+
             load_env_file()
             _app = create_app(store=open_store())
         return _app

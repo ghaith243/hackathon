@@ -233,10 +233,11 @@ class RoomManager:
         return await self._deliver(targets, dump(message))
 
     async def send_to_role(
-        self, ride_id: str, role: Role, message: BaseModel, *, exclude: Connection | None = None
+        self, ride_id: str, role: Role, message: BaseModel, *, exclude: Connection | None = None, remember: bool = True
     ) -> int:
         """Envoie seulement aux connexions de ce rôle (ex. le proche seul)."""
-        self._remember(ride_id, message)
+        if remember:
+            self._remember(ride_id, message)
         targets = [c for c in self.connections(ride_id, role) if c is not exclude and self._permitted(ride_id, role, message)]
         return await self._deliver(targets, dump(message))
 

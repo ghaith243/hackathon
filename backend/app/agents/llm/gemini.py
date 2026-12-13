@@ -16,6 +16,7 @@ seul rôle autorisé par la référence Content) — à valider au premier appel
 from __future__ import annotations
 
 import asyncio
+import base64
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -87,6 +88,35 @@ class GeminiLLM:
             body = build_request(messages, tools)
         except (ValueError, TypeError, KeyError) as exc:
             raise LLMResponseError(f"Requête LLM invalide : {exc}") from None
+        return await self._generate(body)
+
+    async def generate_json(
+        self, messages: Sequence[Message], schema: Mapping[str, Any], *, n: int = 3,
+        temperature: float = 0.2,
+    ) -> tuple[str | None, ...]:
+        """Tirages indépendants et parallèles, chacun dans le budget normal de la passerelle."""
+        body = build_request(messages, ())
+        body["generationConfig"] = {
+            "responseMimeType": "application/json", "responseJsonSchema": dict(schema),
+            "temperature": temperature,
+        }
+        responses = await asyncio.gather(*(self._generate(body) for _ in range(n)), return_exceptions=True)
+        for response in responses:
+            if isinstance(response, BaseException) and not isinstance(response, LLMError):
+                raise response
+        if all(isinstance(response, LLMError) for response in responses) and responses:
+            raise responses[0]
+        return tuple(response.text if isinstance(response, LLMResponse) else None for response in responses)
+
+    async def transcribe_audio(self, audio: bytes, mime_type: str, prompt: str) -> str:
+        body = {"contents": [{"role": "user", "parts": [
+            {"text": prompt},
+            {"inlineData": {"mimeType": mime_type, "data": base64.b64encode(audio).decode("ascii")}},
+        ]}], "generationConfig": {"temperature": 0}}
+        response = await self._generate(body)
+        return response.text or ""
+
+    async def _generate(self, body: Mapping[str, Any]) -> LLMResponse:
         started = time.perf_counter()
         try:
             # Le délai couvre TOUTES les tentatives : c'est le budget promis au superviseur.
@@ -115,6 +145,7 @@ class GeminiLLM:
     async def _post_with_retry(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
         url = f"/models/{quote(self.model, safe='-._~')}:generateContent"
         last_problem = "aucune tentative"
+        last_status = None
         for attempt in range(self._max_retries + 1):
             if attempt:
                 await asyncio.sleep(self._retry_backoff_s * attempt)
@@ -122,23 +153,28 @@ class GeminiLLM:
                 http_response = await self._client.post(url, json=body)
             except (httpx.TransportError, httpx.DecodingError) as exc:  # réseau coupé, DNS, corps corrompu…
                 last_problem = type(exc).__name__
+                last_status = None
                 continue
             except httpx.HTTPError as exc:  # redirections en boucle, URL invalide… : réessayer est inutile
                 raise LLMResponseError(f"Appel Gemini impossible ({type(exc).__name__})") from None
             if http_response.status_code in RETRYABLE_STATUS:
+                last_status = http_response.status_code
                 last_problem = f"HTTP {http_response.status_code}"
                 continue
             if http_response.is_error:
                 # Requête invalide, clé refusée… : réessayer ne changerait rien.
                 raise LLMResponseError(
                     f"Gemini a refusé la requête (HTTP {http_response.status_code}) : "
-                    f"{_error_message(http_response)}"
+                    f"{_error_message(http_response)}", status_code=http_response.status_code,
                 )
             try:
                 return http_response.json()
             except ValueError:
                 raise LLMResponseError("Gemini a renvoyé une réponse qui n'est pas du JSON") from None
-        raise LLMUnavailableError(f"Gemini indisponible après {self._max_retries + 1} tentative(s) : {last_problem}")
+        raise LLMUnavailableError(
+            f"Gemini indisponible après {self._max_retries + 1} tentative(s) : {last_problem}",
+            status_code=last_status,
+        )
 
 
 # --------------------------------------------------------------------------- #
