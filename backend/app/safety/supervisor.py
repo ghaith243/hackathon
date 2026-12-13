@@ -224,6 +224,15 @@ class SafetySupervisor:
         for state in self._states.values():
             state.cancel_tasks()
 
+    def set_advisor(self, advisor: GuardianAdvisor | None) -> None:
+        """Branche le gardien APRÈS la construction : il lit les faits du superviseur, qui doit donc exister d'abord."""
+        self._advisor = advisor
+
+    def mode(self, ride_id: str) -> str:
+        """« normal » si un avis du gardien est arrivé à temps pour cette course, sinon « degraded »."""
+        state = self._states.get(ride_id)
+        return "degraded" if state is None else state.mode
+
     def level(self, ride_id: str) -> Level:
         state = self._states.get(ride_id)
         return Level.NONE if state is None else state.level

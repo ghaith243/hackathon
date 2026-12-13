@@ -74,6 +74,8 @@ class Understanding:
     margin: float | None  # marge RRF entre le premier et le deuxième
     reason: str
     degraded: bool = False
+    extractions: tuple[Mapping[str, Any] | None, ...] = ()
+    latency_ms: float | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -326,6 +328,8 @@ class ConciergeToolbox:
             "marge": u.margin,
             "raison": u.reason,
             "degrade": u.degraded,
+            "tirages": u.extractions,
+            "latence_ms": u.latency_ms,
         }
 
     async def _search_place(self, ctx: ToolContext, args: PlaceArgs) -> Mapping[str, Any]:

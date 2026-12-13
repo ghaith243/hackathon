@@ -1,0 +1,20 @@
+[
+  {"latin":"nheb","arabic":"نحب","variants":["n7eb","nheeb"],"keyword":"je veux"},
+  {"latin":"nemchi","arabic":"نمشي","variants":["nem4i","nemshi","namchi"],"keyword":"aller"},
+  {"latin":"hazni","arabic":"هزني","variants":["hezni","hezzni"],"keyword":"aller"},
+  {"latin":"lel","arabic":"لل","variants":["lil"],"keyword":"vers"},
+  {"latin":"3iyada","arabic":"عيادة","variants":["el 3iyada","العيادة","للعيادة","lel 3iyada","3yeda","3iada","عياده","clinique","kolinik","klinik","كلينيك","لكلينيك"],"keyword":"clinique","place":true},
+  {"latin":"bank","arabic":"بنك","variants":["el bank","البنك","للبنك","lel bank","banque","la banque","bnk"],"keyword":"banque","place":true},
+  {"latin":"sbitar","arabic":"سبيطار","variants":["السبيطار","للسبيطار","lel sbitar","sbitar","مستشفى","المستشفى","hopital","hôpital"],"keyword":"hôpital","place":true},
+  {"latin":"ma7attet tounes","arabic":"محطة تونس","variants":["لمحطة تونس","ma7attet tunis","gare de tunis"],"keyword":"gare de Tunis","place":true},
+  {"latin":"taw","arabic":"تو","variants":["tawa","توا","maintenant"],"keyword":"maintenant","time":"now"},
+  {"latin":"ghodwa","arabic":"غدوة","variants":["8odwa","ghodwa","demain"],"keyword":"demain","time":"tomorrow"},
+  {"latin":"el 3chiya","arabic":"العشية","variants":["fel 3chiya","في العشية","العشيّة","ce soir"],"keyword":"le soir","time":"evening"},
+  {"latin":"ghodwa fel sbe7","arabic":"غدوة في الصباح","variants":["غدوة صباح","demain matin"],"keyword":"demain matin","time":"tomorrow_morning"},
+  {"latin":"mouch","arabic":"موش","variants":["much","mouch","مش","mush"],"negation":true},
+  {"latin":"bteli","arabic":"بطّل","variants":["batel","battel","battil","بطل","annule","annuler"],"negation":true,"cancel":true},
+  {"latin":"ma nhebch","arabic":"ما نحبش","variants":["ma n7ebch","manhebch","man7ebch"],"negation":true},
+  {"latin":"la","arabic":"لا","variants":["non"],"negation":true},
+  {"latin":"win","arabic":"وين","variants":["wien"],"information":true},
+  {"latin":"kifech","arabic":"كيفاش","variants":["kifach","kifesh"],"information":true}
+]

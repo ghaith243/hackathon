@@ -98,12 +98,14 @@ def say(ws, text: str = "emmène-moi à la gare") -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_agents_are_off_by_default_so_existing_flows_are_untouched():
+def test_by_default_only_the_concierge_is_wired_and_only_for_the_passenger():
     with TestClient(create_app()) as client:
-        assert client.app.state.orchestrator is None
+        assert sorted(client.app.state.orchestrator._workers) == ["concierge"]
+        assert client.app.state.orchestration is None
 
 
 def test_agents_on_builds_one_orchestrator_with_the_four_agents_even_without_any_key(monkeypatch):
+    # sans `workers` : les VRAIS agents de B (concierge sur le pipeline de C, gardien, dernier mètre, copilote)
     monkeypatch.delenv("LLM_PROVIDER", raising=False)  # comme un .env qui n'en parle pas : faux LLM, pas de crash
     with live(workers={}) as client:  # coquilles de B + faux LLM : aucune clé, aucun réseau
         assert client.app.state.orchestrator is not None
@@ -231,10 +233,10 @@ def test_a_silent_distress_never_shows_up_at_the_driver_nor_in_the_passenger_tra
         driver_msgs = [m for m in probe(driver) if m["type"] not in ("escalation_update",)]
         assert not any("emergency" in str(m) or m["type"] in ("trusted_alert", "guardian_question") for m in driver_msgs)
         passenger_traces = [m for m in probe(passenger) if m["type"] == "agent_trace"]
-        assert not any(m.get("action") == "emergency_rule" for m in passenger_traces)
+        assert not any(m.get("agent") == "emergency_rule" for m in passenger_traces)
         contact_msgs = probe(contact)
         assert any(m["type"] == "trusted_alert" for m in contact_msgs)
-        assert any(m["type"] == "agent_trace" and m.get("action") == "emergency_rule" for m in contact_msgs)  # le proche seul
+        assert any(m["type"] == "agent_trace" and m.get("agent") == "emergency_rule" for m in contact_msgs)  # le proche seul
 
 
 def test_a_help_keyword_from_the_driver_is_escalated_too_safer_to_raise_a_false_alarm():
@@ -287,21 +289,22 @@ def test_an_agent_that_never_answers_never_blocks_the_websocket_nor_the_escalati
         assert len(distress_events(client)) == 1 and len(client.app.state.operator.incidents()) == 1
 
 
-def test_default_shells_run_on_the_fake_llm_and_leave_a_trace_for_the_passenger():
-    with live() as client:  # aucune injection : coquilles de B + faux LLM
+def test_default_agents_are_the_real_ones_and_the_concierge_answers_the_passenger():
+    with live() as client:  # aucune injection : vrais agents de B, pipeline darija de C, faux LLM
         passenger = join(client, "passenger")
-        say(passenger)
-        probe(passenger)
+        say(passenger, "el 3iyada")
+        seen = probe(passenger)
         settle(client)
-        traces = [m for m in probe(passenger) if m["type"] == "agent_trace"]
-        assert any(m["agent"] == "concierge" and m["action"] == "shell" for m in traces)
-        assert any(m["action"] == "route" for m in traces)  # la décision de routage est visible (panneau de trace)
+        seen += probe(passenger)
+        assert any(m["type"] == "agent_trace" and m["action"] == "route" for m in seen)  # décision de routage visible
+        assert any(m["type"] == "guardian_question" and m["question_id"].startswith("cq-") for m in seen)  # le concierge répond
 
 
 def test_the_trace_of_a_routing_decision_does_not_leak_the_passenger_text():
-    with live() as client:
+    with live(workers=agents()) as client:
         passenger, driver = join(client, "passenger"), join(client, "driver")
         say(passenger, "emmène-moi chez 12 rue Mohamed V")
         probe(passenger)
         settle(client)
-        assert "Mohamed" not in str(probe(driver)) and "Mohamed" not in str(probe(passenger))
+        traces = [m for m in probe(driver) + probe(passenger) if m["type"] == "agent_trace"]
+        assert traces and "Mohamed" not in str(traces)  # le texte relayé est le contrat ; la TRACE, elle, n'en recopie rien

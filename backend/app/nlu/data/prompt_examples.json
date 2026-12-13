@@ -1,0 +1,7 @@
+[
+  {"texte":"نحب نمشي لكلينيك باستور","intention":"book_ride","destination_id":"pasteur","heure":null,"manque":[]},
+  {"texte":"نحب نمشي للعيادة","intention":"book_ride","destination_id":null,"heure":null,"manque":["destination"]},
+  {"texte":"نحب نمشي لمحطة تونس غدوة في الصباح","intention":"book_ride","destination_id":"gare_tunis","heure":"tomorrow_morning","manque":[]},
+  {"texte":"n7eb nemchi lel 3iyada","intention":"book_ride","destination_id":null,"heure":null,"manque":["destination"]},
+  {"texte":"n7eb aller à la Clinique Pasteur","intention":"book_ride","destination_id":"pasteur","heure":null,"manque":[]}
+]

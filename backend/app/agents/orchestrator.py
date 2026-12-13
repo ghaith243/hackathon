@@ -174,6 +174,18 @@ class Orchestrator:
             # tourne à vide pour toujours (Python 3.13). Même défaut déjà corrigé dans `EventBus.drain` (core/events.py).
             await asyncio.sleep(0)
 
+    async def close(self, timeout_s: float = 5.0) -> None:
+        """Arrêt de l'application : laisse `timeout_s` aux agents en cours, puis ANNULE ceux qui traînent.
+        Un appel LLM suspendu ne doit jamais empêcher le serveur de s'arrêter."""
+        try:
+            await asyncio.wait_for(self.drain(), timeout_s)
+        except asyncio.TimeoutError:
+            stuck = list(self._tasks)
+            logger.warning("arrêt : %d agent(s) encore en cours après %g s, annulés", len(stuck), timeout_s)
+            for task in stuck:
+                task.cancel()
+            await asyncio.gather(*stuck, return_exceptions=True)
+
     # ------------------------------------------------------------------ #
     # Urgence
     # ------------------------------------------------------------------ #

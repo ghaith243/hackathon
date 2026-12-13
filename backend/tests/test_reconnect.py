@@ -349,10 +349,12 @@ def test_unrelated_request_does_not_close_the_question(client):
     emit(client, rooms_of(client).send_to_role, "r1", Role.PASSENGER, question("q-9"))
     passenger = connect(client, "r1", "passenger")
     receive_welcome(passenger, 2)
-    passenger.send_json({"type": "user_request", "modality": "text", "text": "bonjour"})  # pas de reply_to
-    assert_quiet(passenger)
+    passenger.send_json({"type": "user_request", "modality": "text", "text": "el 3iyada"})
+    clarification = passenger.receive_json()
+    assert clarification["type"] == "guardian_question" and clarification["question_id"].startswith("cq-")
     again = connect(client, "r1", "passenger")
-    assert [m["type"] for m in receive_welcome(again, 2)] == ["joined", "guardian_question"]
+    _, pending_safety_question = receive_welcome(again, 2)
+    assert pending_safety_question["question_id"] == "q-9"
 
 
 def test_alerts_and_question_end_when_ride_arrives(client):

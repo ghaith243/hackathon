@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rafik · Concierge C‑05</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #192923; background: #f2f6f3; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 1100px; margin: auto; padding: clamp(1rem, 5vw, 3.5rem); }
+  header { margin-bottom: 2rem; border-bottom: 1px solid #baccc2; }
+  h1 { font-size: clamp(2rem, 6vw, 3.6rem); letter-spacing: -.045em; margin: .2rem 0; }
+  h2 { margin-top: 0; font-size: 1.15rem; }
+  p { line-height: 1.5; }
+  .brand { color: #25664b; font-size: .9rem; font-weight: 750; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
+  section { background: #fff; border: 1px solid #c6d7ce; border-radius: 1rem; padding: 1.25rem; }
+  label { display: block; font-weight: 600; margin: .8rem 0 .35rem; }
+  textarea { display: block; width: 100%; min-height: 7rem; resize: vertical; padding: .75rem; border: 1px solid #789386; border-radius: .55rem; font: inherit; }
+  button { font: inherit; font-weight: 600; min-height: 44px; padding: .5rem .9rem; border: 1px solid #789386; border-radius: .55rem; color: #194a36; background: #f2f8f4; cursor: pointer; }
+  button.primary { background: #195c42; border-color: #195c42; color: #fff; }
+  button:disabled { opacity: .55; cursor: default; }
+  button:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid #ae632b; outline-offset: 3px; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
+  .muted { color: #476359; }
+  .notice { color: #8e3a12; }
+  #answer { font-size: 1.15rem; font-weight: 600; overflow-wrap: anywhere; }
+  details { border-top: 1px solid #c6d7ce; margin-top: 1rem; padding-top: .8rem; }
+  pre { font-size: .84rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+  @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <header>
+    <div class="brand">Rafik · C‑05</div>
+    <h1>Tester le concierge</h1>
+    <p id="config" class="muted" role="status">Connexion au serveur local…</p>
+  </header>
+  <div class="grid">
+    <section>
+      <h2>Demande du passager</h2>
+      <div class="row" aria-label="Phrases de test">
+        <button type="button" data-example="Clinique Pasteur">Clinique Pasteur</button>
+        <button type="button" data-example="el 3iyada">el 3iyada</button>
+      </div>
+      <form id="text-form">
+        <label for="text">Texte en darija ou en français</label>
+        <textarea id="text" dir="auto" maxlength="500" required>Clinique Pasteur</textarea>
+        <div class="row"><button class="primary" id="send" type="submit">Envoyer au concierge</button></div>
+      </form>
+      <form id="audio-form" hidden>
+        <label for="audio">Fichier audio (30 secondes maximum)</label>
+        <input id="audio" type="file" accept=".m4a,.wav,.webm,.mp3" required>
+        <div class="row"><button id="send-audio" type="submit">Transcrire et envoyer</button></div>
+      </form>
+      <p class="muted">Le point de départ est simulé à Tunis. La page s’arrête avant la réservation.</p>
+    </section>
+    <section>
+      <h2>Réponse du concierge</h2>
+      <p id="status" class="muted" role="status">En attente d’une demande.</p>
+      <div aria-live="polite">
+        <p id="transcript" dir="auto" hidden></p>
+        <p id="answer" dir="auto" hidden></p>
+        <p id="meta" hidden></p>
+      </div>
+      <div id="choices" class="row"></div>
+      <details id="trace" hidden>
+        <summary>Voir les trois tirages et la décision</summary>
+        <pre id="trace-body"></pre>
+      </details>
+    </section>
+  </div>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  let socket;
+  let course;
+  let timer;
+  let busy = false;
+
+  function setStatus(text, isError = false) {
+    $('status').textContent = text;
+    $('status').className = isError ? 'notice' : 'muted';
+  }
+
+  function setBusy(pending) {
+    busy = pending;
+    $('send').disabled = pending;
+    $('send-audio').disabled = pending;
+    clearTimeout(timer);
+    if (pending) timer = setTimeout(() => {
+      socket?.close();
+      setStatus('Le concierge n’a pas répondu dans le délai.', true);
+      setBusy(false);
+    }, 45000);
+  }
+
+  async function request(url, options) {
+    const response = await fetch(url, options);
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Erreur HTTP ${response.status}`);
+    return data;
+  }
+
+  async function showTrace(trial) {
+    try {
+      const trace = await request(`/c05/trace/${trial}`);
+      if (trial !== course || !trace) return;
+      $('trace').hidden = false;
+      $('trace-body').textContent = JSON.stringify(trace.result, null, 2);
+      if (trace.status !== 'ok') setStatus('Le pipeline a renvoyé une erreur.', true);
+      else if (trace.result.degrade) setStatus('Gemini est indisponible. Réponse en mode dégradé.', true);
+      else if (trace.result.tirages?.length) {
+        const valid = trace.result.tirages.filter(Boolean).length;
+        setStatus(`${valid}/3 réponses Gemini valides · ${Math.round(trace.result.latence_ms)} ms`, valid < 3);
+      }
+    } catch { /* La réponse WebSocket reste visible si le panneau de diagnostic est indisponible. */ }
+  }
+
+  function send(message) { socket.send(JSON.stringify(message)); }
+
+  function showMessage(message, trial) {
+    if (message.type === 'ride_proposal') {
+      $('answer').textContent = message.spoken_text;
+      $('meta').textContent = 'Proposition en attente de confirmation';
+    } else if (message.type === 'guardian_question' && message.question_id.startsWith('cq-')) {
+      $('answer').textContent = message.text;
+      $('meta').textContent = 'Clarification demandée';
+      for (const choice of message.choices) {
+        const button = document.createElement('button');
+        button.textContent = choice.label;
+        button.onclick = () => {
+          if (busy || socket.readyState !== WebSocket.OPEN) return;
+          $('choices').replaceChildren();
+          setBusy(true);
+          setStatus('Choix transmis au concierge…');
+          send({type: 'passenger_answer', question_id: message.question_id, choice_id: choice.id});
+        };
+        $('choices').append(button);
+      }
+    } else if (message.type === 'agent_trace' && message.agent === 'concierge' && message.action === 'say') {
+      $('answer').textContent = message.result;
+      $('meta').textContent = '';
+    } else if (message.type === 'error') {
+      setStatus(message.message, true);
+      setBusy(false);
+      return;
+    } else return;
+    $('answer').hidden = false;
+    $('meta').hidden = !$('meta').textContent;
+    setStatus('Réponse reçue.');
+    setBusy(false);
+    showTrace(trial);
+  }
+
+  function connect(trial) {
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const connection = new WebSocket(`${protocol}//${location.host}/ws`);
+    socket = connection;
+    return new Promise((resolve, reject) => {
+      connection.onopen = () => send({type: 'join', protocol_version: 1, course_id: trial,
+        role: 'passenger', user_id: 'c05-lab'});
+      connection.onmessage = ({data}) => {
+        if (trial !== course) return;
+        const message = JSON.parse(data);
+        if (message.type === 'joined') resolve();
+        else showMessage(message, trial);
+      };
+      connection.onclose = () => reject(new Error('La connexion WebSocket a été fermée.'));
+      connection.onerror = () => reject(new Error('Connexion au concierge impossible.'));
+    });
+  }
+
+  async function run(file = null) {
+    if (busy) return;
+    const text = $('text').value.trim();
+    if (!text && !file) return;
+    const trial = `lab-${crypto.randomUUID()}`;
+    course = trial;
+    socket?.close();
+    for (const id of ['answer', 'meta', 'trace', 'transcript']) $(id).hidden = true;
+    $('choices').replaceChildren();
+    setBusy(true);
+    setStatus(file ? 'Transcription et analyse en cours…' : 'Analyse avec le pipeline C‑05…');
+    try {
+      await connect(trial);
+      send({type: 'position', lat: 36.8065, lon: 10.1815, ts: new Date().toISOString()});
+      if (!file) {
+        send({type: 'user_request', modality: 'text', text});
+        return;
+      }
+      const body = new FormData();
+      body.append('audio', file);
+      const transcription = await request(`/rides/${trial}/voice`, {method: 'POST', body});
+      if (trial !== course) return;
+      $('transcript').textContent = `Transcription · ${transcription.text}`;
+      $('transcript').hidden = false;
+    } catch (error) {
+      if (trial !== course) return;
+      setStatus(error.message, true);
+      setBusy(false);
+    }
+  }
+
+  document.querySelectorAll('[data-example]').forEach(button => {
+    button.onclick = () => { $('text').value = button.dataset.example; $('text').focus(); };
+  });
+  $('text-form').onsubmit = event => { event.preventDefault(); run(); };
+  $('audio-form').onsubmit = event => { event.preventDefault(); run($('audio').files[0]); };
+  request('/c05/config').then(({model, audio}) => {
+    $('config').textContent = model ? `Gemini configuré · ${model}` : 'Gemini non configuré · mode dégradé';
+    $('audio-form').hidden = !audio;
+  }).catch(error => { $('config').textContent = error.message; });
+</script>
+</html>
