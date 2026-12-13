@@ -47,6 +47,21 @@ function withWsPath(url: string): string {
   return hasPath ? trimmed : trimmed + WS_PATH;
 }
 
+/**
+ * Adresse HTTP du même serveur, déduite de l'adresse WebSocket (ws→http, wss→https, sans /ws).
+ * Sert à la route voix `POST /rides/{course}/voice` (transcription de C, shared/protocol.md et app/nlu/README.md).
+ */
+export function httpBaseFromWs(wsUrl: string): string {
+  const http = wsUrl.replace(/^ws(s?):\/\//i, (_m, s: string) => `http${s}://`);
+  return http.replace(/\/ws\/?$/i, '').replace(/\/+$/, '');
+}
+
+/**
+ * Position de démo envoyée si le GPS est refusé ou indisponible (aperçu web, salle sans signal) :
+ * premier point du trajet de démo de A. Annoncée comme telle dans les journaux, jamais présentée comme réelle.
+ */
+export const USE_DEMO_POSITION: boolean = process.env.EXPO_PUBLIC_USE_DEMO_POSITION === '1';
+
 export function resolveBackendUrl(): BackendUrlResult {
   const fromEnv = process.env.EXPO_PUBLIC_BACKEND_URL?.trim();
   if (fromEnv) {

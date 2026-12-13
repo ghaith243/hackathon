@@ -1,197 +1,84 @@
 /**
- * Confirmation de la course (D-03) : la SEULE porte vers une commande.
+ * Confirmation de la course : la SEULE porte vers une commande. 100 % vocal.
  *
- * S'ouvre quand une ride_proposal arrive. La proposition est lue à voix haute, puis :
- * - « Oui, je commande » → ride_confirm { accepted: true } ;
- * - « Modifier »         → ride_confirm { accepted: false }, retour au micro pour une nouvelle demande.
- * Le mobile ne commande rien lui-même : il transmet le choix ; le serveur (concierge de B) ne crée la course
- * qu'après un « oui » qui correspond à la proposition en attente et non expirée.
+ * La proposition est lue à voix haute dès son arrivée (src/voice/serverVoice.ts). Le passager maintient l'écran
+ * et répond « oui » ou « non » ; la règle de src/voice/yesNo.ts décide, et seul un oui clair envoie
+ * ride_confirm { accepted: true } (src/voice/answers.ts). Dans le doute, la question est reposée.
+ * Secours si la voix ne marche pas : deux touches = oui (geste volontaire, rappelé après deux échecs de la voix) ;
+ * avec le lecteur d'écran, actions « Oui, je commande » et « Non ».
+ * Le serveur (concierge de B) ne crée la course qu'après un oui qui correspond à la proposition non expirée.
  *
- * Écarts avec le contrat, signalés à A :
- * - « Assistance activée » n'a pas de champ : affiché en dur (le chauffeur attribué a le label d'assistance).
- * - eta_min est l'attente du chauffeur, pas la durée du trajet : on affiche donc « Chauffeur dans N min ».
+ * eta_min est l'attente du chauffeur, pas la durée du trajet : on affiche donc « Chauffeur dans N min ».
  */
 
 import { router } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useEffect, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 
-import { announce } from '@/a11y/announce';
 import * as haptics from '@/a11y/haptics';
 import { AppText } from '@/components/ui/AppText';
-import { BigButton } from '@/components/ui/BigButton';
-import { Reveal } from '@/components/ui/Reveal';
+import { VoiceSurface } from '@/components/VoiceSurface';
 import { minutesSpoken, priceDisplay, priceSpoken } from '@/format';
-import type { RideProposal } from '@/protocol';
 import { useRideStore } from '@/store/rideStore';
 import { colors, fonts, fontSize, radius, spacing, surfaceRaised } from '@/theme';
-import { rideSocket } from '@/ws/client';
-
-const ASSISTANCE_LABEL = 'Assistance activée';
-const CHOICES_HINT = 'Pour commander, touchez « Oui, je commande ». Sinon, touchez « Modifier ».';
-
-function destinationOf(p: RideProposal): string {
-  return p.dropoff.label?.trim() || 'la destination choisie';
-}
-
-/** Phrase lue à l'ouverture : celle du serveur (catalogue de B), sinon une phrase composée ici. */
-function spokenProposal(p: RideProposal): string {
-  const server = p.spoken_text?.trim();
-  const main =
-    server ||
-    `Course vers ${destinationOf(p)}, ${priceSpoken(p.price_millimes)}. ` +
-      `Un chauffeur arrive dans ${minutesSpoken(p.eta_min)}.`;
-  // « Assistance activée » doit précéder la question finale du serveur (« Confirmez-vous ? »), pas la suivre.
-  const question = /\s*Confirmez-vous\s*\?\s*$/i;
-  const body = main.replace(question, '').replace(/[.\s]*$/, '');
-  return `${body}. ${ASSISTANCE_LABEL}. Confirmez-vous ? ${CHOICES_HINT}`;
-}
+import { answerProposal, ASSISTANCE_LABEL, destinationOf, say, spokenProposal } from '@/voice/answers';
 
 export default function ConfirmationScreen() {
   const proposal = useRideStore((s) => s.proposal);
   /** Id de la proposition dont le délai local est écoulé (une nouvelle proposition repart à zéro). */
   const [expiredId, setExpiredId] = useState<string | null>(null);
   const expired = !!proposal && expiredId === proposal.proposal_id;
-  const answering = useRef(false);
 
-  // Lecture à l'ouverture, et à nouveau si une autre proposition remplace celle-ci.
+  // Expiration locale. Horloge du téléphone décalée (reste ≤ 0 dès l'arrivée) : on ne devine pas, le serveur
+  // refusera de toute façon un « oui » arrivé trop tard.
   useEffect(() => {
     if (!proposal) return;
-    answering.current = false;
-    haptics.attention();
-    announce(spokenProposal(proposal), { interrupt: true });
-
-    // Expiration locale. Si l'horloge du téléphone est décalée (reste ≤ 0 dès l'arrivée), on ne devine pas :
-    // le serveur refusera de toute façon un « oui » arrivé trop tard.
     const remaining = Date.parse(proposal.expires_at) - Date.now();
     if (!(remaining > 0)) return;
     const timer = setTimeout(() => {
       setExpiredId(proposal.proposal_id);
       haptics.attention();
-      announce('La proposition a expiré. Rien n’a été commandé. Touchez « Refaire ma demande ».', {
-        interrupt: true,
-      });
+      say('La proposition a expiré. Rien n’a été commandé. Maintenez l’écran et redites votre destination.');
+      useRideStore.getState().markProposalAnswered(proposal.proposal_id);
     }, remaining);
     return () => clearTimeout(timer);
   }, [proposal]);
 
-  // Plus de proposition (déjà répondue ou effacée) : retour à l'accueil.
+  // Plus de proposition (répondue, expirée ou effacée) : retour à l'accueil.
   useEffect(() => {
     if (!proposal && router.canGoBack()) router.back();
   }, [proposal]);
 
   if (!proposal) return <View style={styles.screen} />;
 
-  const answer = (accepted: boolean) => {
-    if (answering.current) return; // un double appui n'envoie qu'une réponse
-    answering.current = true;
-    const sent = rideSocket.send({ type: 'ride_confirm', proposal_id: proposal.proposal_id, accepted });
-    if (!sent) {
-      answering.current = false;
-      haptics.attention();
-      announce('Pas de connexion au serveur : votre réponse n’est pas partie. Réessayez dans un instant.', {
-        interrupt: true,
-      });
-      return;
-    }
-    if (accepted) {
-      useRideStore.getState().setAcceptedPickup(proposal.pickup);
-      haptics.confirmation();
-      announce('C’est noté, je commande.', { interrupt: true }); // court : l'état de la course suit vite
-    } else {
-      haptics.tap();
-      announce('D’accord, rien n’est commandé. Dites votre nouvelle destination.', { interrupt: true });
-    }
-    useRideStore.getState().markProposalAnswered(proposal.proposal_id); // ferme l'écran (effet ci-dessus)
-  };
-
-  const onRetry = () => {
-    haptics.tap();
-    announce('D’accord. Dites votre destination.', { interrupt: true });
-    useRideStore.getState().markProposalAnswered(proposal.proposal_id);
-  };
-
-  const onRepeat = () => {
-    haptics.tap();
-    announce(spokenProposal(proposal), { interrupt: true });
-  };
-
   const destination = destinationOf(proposal);
   const [dinars, millimes] = priceDisplay(proposal.price_millimes).replace(' DT', '').split(',');
 
   return (
-    <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <Reveal index={0}>
-          <AppText variant="caption" style={styles.kicker}>
-            {expired ? 'PROPOSITION EXPIRÉE' : 'CONFIRMEZ VOTRE COURSE'}
-          </AppText>
-          <AppText variant="hero" accessibilityRole="header">
-            {destination}
-          </AppText>
-        </Reveal>
-
-        <Reveal index={1}>
-          <View
-            accessible
-            accessibilityLabel={`Prix : ${priceSpoken(proposal.price_millimes)}`}
-            style={styles.priceRow}>
-            <AppText variant="number">{dinars}</AppText>
-            <AppText style={styles.priceDecimals}>,{millimes} DT</AppText>
-          </View>
-        </Reveal>
-
-        <Reveal index={2} style={styles.facts}>
-          <Fact
-            label="Chauffeur dans"
-            value={`${proposal.eta_min} min`}
-            spoken={`Un chauffeur arrive dans ${minutesSpoken(proposal.eta_min)}`}
-          />
-          <Fact label="Assistance" value="Activée" spoken={ASSISTANCE_LABEL} accent />
-        </Reveal>
-
-        <Reveal index={3}>
-          <BigButton
-            label="Réécouter"
-            accessibilityLabel="Réécouter la proposition"
-            variant="quiet"
-            silentHaptic
-            onPress={onRepeat}
-          />
-        </Reveal>
-      </ScrollView>
-
-      <View style={styles.actions}>
-        {expired ? (
-          <BigButton
-            label="Refaire ma demande"
-            accessibilityHint="Retour au bouton pour parler. Rien n’a été commandé."
-            variant="primary"
-            size="large"
-            silentHaptic
-            onPress={onRetry}
-          />
-        ) : (
-          <>
-            <BigButton
-              label="Modifier"
-              accessibilityHint="Ne commande rien et revient au bouton pour parler."
-              silentHaptic
-              onPress={() => answer(false)}
-            />
-            <BigButton
-              label="Oui, je commande"
-              accessibilityHint={`Commande la course vers ${destination} pour ${priceSpoken(proposal.price_millimes)}.`}
-              variant="primary"
-              size="large"
-              silentHaptic
-              onPress={() => answer(true)}
-            />
-          </>
-        )}
+    <VoiceSurface
+      compact
+      label={`Course vers ${destination}, ${priceSpoken(proposal.price_millimes)}. Répondez oui ou non.`}
+      onRepeat={() => say(spokenProposal(proposal))}
+      onDoubleTap={() => answerProposal(true)}
+      actions={[
+        { name: 'yes', label: 'Oui, je commande', run: () => answerProposal(true) },
+        { name: 'no', label: 'Non, ne rien commander', run: () => answerProposal(false) },
+      ]}>
+      <AppText variant="caption" style={styles.kicker}>
+        {expired ? 'PROPOSITION EXPIRÉE' : 'DITES « OUI » OU « NON »'}
+      </AppText>
+      <AppText variant="hero" accessibilityRole="header" numberOfLines={2}>
+        {destination}
+      </AppText>
+      <View style={styles.priceRow}>
+        <AppText variant="number">{dinars}</AppText>
+        <AppText style={styles.priceDecimals}>,{millimes} DT</AppText>
       </View>
-    </SafeAreaView>
+      <View style={styles.facts}>
+        <Fact label="Chauffeur dans" value={`${proposal.eta_min} min`} spoken={minutesSpoken(proposal.eta_min)} />
+        <Fact label="Assistance" value="Activée" spoken={ASSISTANCE_LABEL} accent />
+      </View>
+    </VoiceSurface>
   );
 }
 
@@ -207,8 +94,7 @@ function Fact(props: { label: string; value: string; spoken: string; accent?: bo
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.lg, gap: spacing.lg },
-  kicker: { fontFamily: fonts.textBold, letterSpacing: 1.5, color: colors.accent, marginBottom: spacing.xs },
+  kicker: { fontFamily: fonts.textBold, letterSpacing: 1.5, color: colors.accent },
   priceRow: { flexDirection: 'row', alignItems: 'flex-end' },
   priceDecimals: {
     fontFamily: fonts.display,
@@ -221,11 +107,4 @@ const styles = StyleSheet.create({
   fact: { flex: 1, backgroundColor: surfaceRaised, borderRadius: radius.lg, padding: spacing.md, gap: spacing.xs },
   factValue: { fontFamily: fonts.display, fontSize: fontSize.title, letterSpacing: -0.5, color: colors.text },
   factAccent: { color: colors.success },
-  actions: {
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    gap: spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-  },
 });

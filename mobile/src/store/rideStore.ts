@@ -34,6 +34,20 @@ export const WAITING_FOR_CAR: ReadonlySet<RideState> = new Set<RideState>([
 const MAX_ALERTS = 50;
 const MAX_TRACES = 200;
 
+export interface LastMeterGuide {
+  phraseId: string;
+  text: string;
+  code: string | null;
+  landmark: string | null;
+  at: number;
+}
+
+export interface Caption {
+  text: string;
+  at: number;
+  fromServer: boolean;
+}
+
 /** Question du gardien avec l'instant (ms, horloge du téléphone) où l'attente T1 se termine. */
 export type PendingGuardianQuestion = GuardianQuestion & { received_at: number; deadline_at: number };
 
@@ -63,6 +77,10 @@ export interface RideStore {
   lastMeter: LastMeter | null;
   /** Point de prise en charge de la course acceptée (repli pour calculer la distance localement). */
   acceptedPickup: LatLon | null;
+  /** Guidage du dernier mètre envoyé par l'agent de B (`spoken` lm_passenger_…) : code et repère du serveur. */
+  lastMeterGuide: LastMeterGuide | null;
+  /** Dernière phrase dite par Rafik (sous-titres à l'écran, et fin de l'attente d'une réponse). */
+  caption: Caption | null;
   alerts: TrustedAlert[];
   traces: AgentTrace[];
 
@@ -84,6 +102,9 @@ export interface RideStore {
   markProposalAnswered: (proposalId: string) => void;
   applyLastMeter: (message: LastMeter) => void;
   setAcceptedPickup: (pickup: LatLon) => void;
+  applyLastMeterGuide: (guide: LastMeterGuide) => void;
+  /** `fromServer` : phrase venue du serveur (met fin à l'attente d'une réponse), sinon phrase locale. */
+  setCaption: (text: string, fromServer: boolean) => void;
   addAlert: (message: TrustedAlert) => void;
   addTrace: (message: AgentTrace) => void;
 }
@@ -99,6 +120,8 @@ const emptyRide = {
   guardianQuestion: null,
   lastMeter: null as LastMeter | null,
   acceptedPickup: null as LatLon | null,
+  lastMeterGuide: null as LastMeterGuide | null,
+  caption: null as Caption | null,
   alerts: [],
   traces: [],
 } satisfies Partial<RideStore>;
@@ -142,6 +165,7 @@ export const useRideStore = create<RideStore>()((set) => ({
       return {
         // Plus d'attente de voiture (à bord, annulée…) : le dernier mètre de cette approche est périmé.
         lastMeter: waitingNow && !freshWait ? s.lastMeter : null,
+        lastMeterGuide: waitingNow && !freshWait ? s.lastMeterGuide : null,
         vehicle: freshWait ? null : s.vehicle,
         rideState: message.state,
         previousRideState: message.previous_state ?? s.rideState,
@@ -162,6 +186,16 @@ export const useRideStore = create<RideStore>()((set) => ({
     set((s) => (s.proposal?.proposal_id === proposalId ? { proposal: null } : s)),
   applyLastMeter: (lastMeter) => set({ lastMeter }),
   setAcceptedPickup: (acceptedPickup) => set({ acceptedPickup }),
+  applyLastMeterGuide: (guide) =>
+    set((s) => ({
+      // Une phrase sans code (« Je fais sonner votre téléphone ») garde le code et le repère déjà connus.
+      lastMeterGuide: {
+        ...guide,
+        code: guide.code ?? s.lastMeterGuide?.code ?? null,
+        landmark: guide.landmark ?? s.lastMeterGuide?.landmark ?? null,
+      },
+    })),
+  setCaption: (text, fromServer) => set({ caption: { text, at: Date.now(), fromServer } }),
   markProposalAnswered: (proposalId) =>
     set((s) => ({
       answeredProposalIds: appendCapped(s.answeredProposalIds, proposalId, 20),

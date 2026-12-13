@@ -4,11 +4,11 @@
  * Usage dans un écran :
  *   const voice = useVoiceRecorder({ onAutoStop: finish });
  *   if (await voice.ensurePermission()) await voice.start();
- *   const result = await voice.stop();   // { kind: 'ok', audio_b64, audio_format } | too_short | silent | error
+ *   const result = await voice.stop();   // { kind: 'ok', uri, audio_format } | too_short | silent | error
  *
  * Choix :
- * - m4a (AAC) mono 44,1 kHz 64 kb/s : ~8 Ko par seconde, donc 15 s ≈ 120 Ko, très loin de la limite du contrat
- *   (audio_b64 ≤ 2 000 000 caractères). Mono suffit pour la voix et divise la taille par deux.
+ * - m4a (AAC) mono 44,1 kHz 64 kb/s : ~8 Ko par seconde, donc 15 s ≈ 120 Ko. Le fichier est envoyé tel quel à la
+ *   route de transcription de C (src/voice/upload.ts). Mono suffit pour la voix et divise la taille par deux.
  * - Durée max 15 s : au-delà, arrêt automatique (une demande de course tient en une phrase).
  * - Trop court (< 0,8 s) ou trop silencieux (niveau max < -45 dB) : on n'envoie rien, l'écran l'annonce.
  *   Le seuil de -45 dB est une valeur de départ, à ajuster sur téléphone ; si le téléphone ne fournit pas de niveau
@@ -25,7 +25,6 @@ import {
   setAudioModeAsync,
   useAudioRecorder,
 } from 'expo-audio';
-import { File } from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 
@@ -47,24 +46,12 @@ const VOICE_OPTIONS: RecordingOptions = {
 };
 
 export type RecordingResult =
-  | { kind: 'ok'; audio_b64: string; audio_format: AudioFormat; duration_ms: number }
+  | { kind: 'ok'; uri: string; audio_format: AudioFormat; duration_ms: number }
   | { kind: 'too_short' }
   | { kind: 'silent' }
   | { kind: 'error'; message: string };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Lit le fichier enregistré en base64 (fichier local sur téléphone, URL blob sur le web). */
-async function readBase64(uri: string): Promise<string> {
-  if (Platform.OS !== 'web') return new File(uri).base64();
-  const blob = await (await fetch(uri)).blob();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error);
-    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
-    reader.readAsDataURL(blob);
-  });
-}
 
 export function useVoiceRecorder(options: { onAutoStop?: () => void } = {}) {
   const recorder = useAudioRecorder(VOICE_OPTIONS);
@@ -157,19 +144,13 @@ export function useVoiceRecorder(options: { onAutoStop?: () => void } = {}) {
     if (peakDb.current !== null && peakDb.current < SILENCE_DB) return { kind: 'silent' };
     const uri = recorder.uri;
     if (!uri) return { kind: 'error', message: 'aucun fichier enregistré' };
-    try {
-      const audio_b64 = await readBase64(uri);
-      if (!audio_b64) return { kind: 'silent' };
-      return {
-        kind: 'ok',
-        audio_b64,
-        // Sur le web, le navigateur enregistre en webm (prévu par le contrat).
-        audio_format: Platform.OS === 'web' ? 'webm' : 'm4a',
-        duration_ms: duration,
-      };
-    } catch (e) {
-      return { kind: 'error', message: String(e) };
-    }
+    return {
+      kind: 'ok',
+      uri,
+      // Sur le web, le navigateur enregistre en webm (prévu par le contrat).
+      audio_format: Platform.OS === 'web' ? 'webm' : 'm4a',
+      duration_ms: duration,
+    };
   }, [recorder]);
 
   /** Abandonne un enregistrement sans rien envoyer (écran quitté, annulation). */

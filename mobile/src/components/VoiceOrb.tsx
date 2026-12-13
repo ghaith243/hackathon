@@ -1,6 +1,7 @@
 /**
- * Le gros bouton « Appuyez et parlez » (220 px), animé selon l'état :
- * - écoute   : deux ondes jaunes partent du bouton en boucle (« je capte votre voix ») ;
+ * L'orbe de Rafik (220 px), au centre de la surface vocale. Ce n'est PAS un bouton : tout l'écran sert à parler
+ * (components/VoiceSurface.tsx). L'orbe montre seulement l'état, pour les personnes malvoyantes et les proches :
+ * - écoute   : deux ondes partent de l'orbe en boucle et le bord devient corail (« je capte votre voix ») ;
  * - réflexion : le bouton respire lentement (« je travaille, rien n'est perdu ») ;
  * - repos    : immobile. Un bouton qui bouge sans raison distrait et fatigue.
  * Appui : léger enfoncement (ressort). « Réduire les animations » : aucune boucle, seules les couleurs changent.
@@ -9,7 +10,7 @@
  */
 
 import { useEffect } from 'react';
-import { Pressable, type PressableProps, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
@@ -29,10 +30,7 @@ import { colors, fonts, fontSize, MIC_SIZE, motion } from '@/theme';
 
 export type MicMode = 'idle' | 'listening' | 'thinking';
 
-type Props = Pick<
-  PressableProps,
-  'onPress' | 'onPressIn' | 'onPressOut' | 'accessibilityLabel' | 'accessibilityHint' | 'accessibilityState'
-> & { mode: MicMode; text: string };
+type Props = { mode: MicMode; text: string; pressed: boolean };
 
 const WAVE_MS = 1400;
 
@@ -54,13 +52,16 @@ function useWave(active: boolean, delayMs: number) {
   }));
 }
 
-export function MicButton({ mode, text, onPressIn, onPressOut, ...props }: Props) {
+export function VoiceOrb({ mode, text, pressed: isPressed }: Props) {
   const reduceMotion = useReducedMotion();
   const listening = mode === 'listening' && !reduceMotion;
   const wave1 = useWave(listening, 0);
   const wave2 = useWave(listening, WAVE_MS / 2);
 
   const pressed = useSharedValue(0);
+  useEffect(() => {
+    pressed.value = isPressed ? withSpring(1, motion.snappy) : withSpring(0, motion.spring);
+  }, [isPressed, pressed]);
   const breath = useSharedValue(0);
   useEffect(() => {
     if (mode === 'thinking' && !reduceMotion) {
@@ -80,24 +81,12 @@ export function MicButton({ mode, text, onPressIn, onPressOut, ...props }: Props
   }));
 
   return (
-    <View style={styles.zone}>
-      <Animated.View style={[styles.wave, wave1]} importantForAccessibility="no-hide-descendants" />
-      <Animated.View style={[styles.wave, wave2]} importantForAccessibility="no-hide-descendants" />
-      <Pressable
-        accessibilityRole="button"
-        {...props}
-        onPressIn={(e) => {
-          pressed.value = withSpring(1, motion.snappy);
-          onPressIn?.(e);
-        }}
-        onPressOut={(e) => {
-          pressed.value = withSpring(0, motion.spring);
-          onPressOut?.(e);
-        }}>
-        <Animated.View style={[styles.mic, mode === 'listening' && styles.micListening, body]}>
-          <AppText style={styles.text}>{text}</AppText>
-        </Animated.View>
-      </Pressable>
+    <View style={styles.zone} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+      <Animated.View style={[styles.wave, wave1]} />
+      <Animated.View style={[styles.wave, wave2]} />
+      <Animated.View style={[styles.mic, mode === 'listening' && styles.micListening, body]}>
+        <AppText style={styles.text}>{text}</AppText>
+      </Animated.View>
     </View>
   );
 }
@@ -110,7 +99,7 @@ const styles = StyleSheet.create({
     height: MIC_SIZE,
     borderRadius: MIC_SIZE / 2,
     borderWidth: 6,
-    borderColor: colors.accent,
+    borderColor: colors.ocean,
   },
   mic: {
     width: MIC_SIZE,
@@ -120,9 +109,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 6,
-    borderColor: colors.text,
+    borderColor: colors.ice,
   },
-  // En écoute : bord rouge épais, un indice qui ne dépend pas du mouvement.
+  // En écoute : bord corail épais, un indice qui ne dépend pas du mouvement.
   micListening: { borderColor: colors.danger, borderWidth: 10 },
   text: {
     fontFamily: fonts.display,

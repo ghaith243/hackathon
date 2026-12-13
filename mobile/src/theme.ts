@@ -1,26 +1,32 @@
 /**
- * Thème de l'application : fond très sombre, accent jaune, contraste élevé, grandes polices.
+ * Thème « océan » : palette donnée par l'équipe (coolors 03045E · 0077B6 · 00B4D8 · 90E0EF · CAF0F8),
+ * plus un corail hors palette, réservé à l'urgence et à l'écoute (on ne le confond avec rien d'autre).
  *
- * Contrastes (formule WCAG 2) : jaune sur fond 13,1:1 ; texte sur fond 17,6:1 ; texte secondaire sur fond 10,3:1 ;
- * texte sombre sur jaune 13,1:1. Tous au-dessus du niveau AAA (7:1).
- * Les tailles de police suivent le réglage du téléphone (allowFontScaling reste activé) : ne pas fixer de hauteur
- * aux conteneurs de texte, laisser le contenu pousser.
+ * Contrastes (formule WCAG 2, calculés) : blanc sur fond 17,8:1 ; bleu ciel #90E0EF sur fond 11,9:1 ;
+ * cyan #00B4D8 sur fond 7,2:1 ; fond sur glace #CAF0F8 14,7:1 ; corail sur fond 7,0:1 ;
+ * blanc sur surface 15,2:1. Le bleu #0077B6 sur le fond n'atteint que 3,6:1 : réservé aux bordures et halos,
+ * jamais au texte.
+ * Les tailles de police suivent le réglage du téléphone (allowFontScaling reste activé).
  */
 
 export const colors = {
-  background: '#0E1116',
-  surface: '#1C222B',
-  surfacePressed: '#2A323E',
-  accent: '#FFD23F',
-  accentPressed: '#E6B820',
-  /** Texte posé sur l'accent jaune. */
-  onAccent: '#0E1116',
-  text: '#F5F7FA',
-  textSecondary: '#B8C0CC',
-  border: '#3A4350',
+  background: '#03045E',
+  surface: '#0A1478',
+  surfacePressed: '#13268F',
+  accent: '#00B4D8',
+  accentPressed: '#0096B7',
+  /** Texte posé sur l'accent cyan. */
+  onAccent: '#03045E',
+  text: '#FFFFFF',
+  textSecondary: '#90E0EF',
+  border: '#0077B6',
   success: '#5FD17A',
   warning: '#FFB020',
-  danger: '#FF6B6B',
+  danger: '#FF7A6B',
+  /** Glace : grandes cartes claires (code sonore), texte en fond marine. */
+  ice: '#CAF0F8',
+  /** Bleu moyen : halos et ondes de l'orbe (décor, jamais du texte). */
+  ocean: '#0077B6',
 } as const;
 
 export const fontSize = {
@@ -44,8 +50,8 @@ export const MIN_TOUCH = 64;
 /** Diamètre du bouton « Appuyez et parlez ». */
 export const MIC_SIZE = 220;
 
-/** Surface plus claire (cartes mises en avant). Texte sur cette surface : contraste ≥ 12:1. */
-export const surfaceRaised = '#252D38';
+/** Surface plus claire (cartes mises en avant). Blanc sur cette surface : 12,3:1. */
+export const surfaceRaised = '#13268F';
 
 /**
  * Polices (chargées dans _layout.tsx) :

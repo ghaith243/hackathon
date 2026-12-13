@@ -7,6 +7,8 @@
 import { DEMO_COURSE_ID, resolveBackendUrl } from '@/config';
 import type { Role } from '@/protocol';
 import { useRideStore } from '@/store/rideStore';
+import { startPassengerPosition, stopPassengerPosition } from '@/voice/position';
+import { onDeviceCue, onProposal, onQuestion, onSpoken, onTrace } from '@/voice/serverVoice';
 import { rideSocket } from '@/ws/client';
 
 let bound = false;
@@ -16,15 +18,37 @@ function bindStoreOnce(): void {
   if (bound) return;
   bound = true;
   const store = useRideStore.getState;
+  const passenger = () => store().role === 'passenger';
 
   rideSocket.onStatus((status) => store().setConnection(status));
-  rideSocket.on('joined', (m) => store().applyJoined(m.state));
+  rideSocket.on('joined', (m) => {
+    store().applyJoined(m.state);
+    // Sans position du passager, le concierge ne peut rien proposer (INTEGRATION.md de B).
+    if (store().role === 'passenger') startPassengerPosition();
+  });
   rideSocket.on('ride_state', (m) => store().applyRideState(m));
   rideSocket.on('vehicle_position', (m) => store().applyVehicle(m));
-  rideSocket.on('ride_proposal', (m) => store().applyProposal(m));
-  rideSocket.on('guardian_question', (m) => store().applyGuardianQuestion(m));
+  rideSocket.on('ride_proposal', (m) => {
+    if (passenger()) onProposal(m); // avant applyProposal : la liste des propositions répondues est encore à jour
+    store().applyProposal(m);
+  });
+  rideSocket.on('guardian_question', (m) => {
+    store().applyGuardianQuestion(m);
+    if (passenger()) onQuestion(m);
+  });
   rideSocket.on('trusted_alert', (m) => store().addAlert(m));
-  rideSocket.on('agent_trace', (m) => store().addTrace(m));
+  rideSocket.on('agent_trace', (m) => {
+    store().addTrace(m);
+    if (passenger()) onTrace(m);
+  });
+  // `spoken` et `device_cue` sont envoyés au seul rôle concerné ; on ne les traite que côté passager ici
+  // (le chauffeur, écran de E, s'y abonne de son côté).
+  rideSocket.on('spoken', (m) => {
+    if (passenger()) onSpoken(m);
+  });
+  rideSocket.on('device_cue', (m) => {
+    if (passenger()) onDeviceCue(m);
+  });
   rideSocket.onPending((m) => {
     if (m.type === 'last_meter') store().applyLastMeter(m);
   });
@@ -64,6 +88,7 @@ export function startRideSession(role: Role): boolean {
 }
 
 export function stopRideSession(): void {
+  stopPassengerPosition();
   rideSocket.stop();
   useRideStore.getState().endSession();
 }
