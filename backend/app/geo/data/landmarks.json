@@ -1,0 +1,30 @@
+{
+  "name": "landmarks",
+  "description": "FICTIF - repères autour du point de prise en charge de la démo (36.8065, 10.1815, Avenue Habib Bourguiba). Positions inventées, à moins de 40 m du point ; noms génériques, aucun commerce réel. `cue` : ce qu'une personne aveugle peut percevoir (son, odeur, toucher). À remplacer par des repères relevés sur place.",
+  "landmarks": [
+    {
+      "id": "pharmacie",
+      "kind": "pharmacy",
+      "name": "la pharmacie",
+      "lat": 36.80662,
+      "lon": 10.18165,
+      "cue": "la porte vitrée fait sonner un carillon quand elle s'ouvre"
+    },
+    {
+      "id": "cafe",
+      "kind": "cafe",
+      "name": "le café",
+      "lat": 36.80628,
+      "lon": 10.18172,
+      "cue": "on entend la terrasse et la machine à café, l'odeur de café est forte"
+    },
+    {
+      "id": "arret_bus",
+      "kind": "bus_stop",
+      "name": "l'arrêt de bus",
+      "lat": 36.80668,
+      "lon": 10.18118,
+      "cue": "un abri avec un banc et un poteau métallique au bord du trottoir"
+    }
+  ]
+}

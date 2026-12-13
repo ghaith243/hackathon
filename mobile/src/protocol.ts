@@ -200,6 +200,21 @@ export interface TrustedAlert {
   ts: IsoDateTime;
 }
 
+/** Phrase à dire à voix haute à CE rôle (enregistrement darija de `phrase_id`, sinon synthèse de `text`). */
+export interface Spoken {
+  type: 'spoken';
+  phrase_id: string;
+  text: string;
+  slots?: Record<string, string>;
+}
+
+/** Signal physique du téléphone du passager : sonner (être repéré à l'oreille) ou vibrer. Aucun texte. */
+export interface DeviceCue {
+  type: 'device_cue';
+  pattern: 'ring' | 'alert_shared' | 'help_coming';
+  duration_s?: number;
+}
+
 export type AgentName =
   | 'emergency_rule'
   | 'orchestrator'
@@ -241,6 +256,8 @@ export type ServerMessage =
   | VehiclePosition
   | GuardianQuestion
   | TrustedAlert
+  | Spoken
+  | DeviceCue
   | AgentTrace
   | ErrorMessage;
 
@@ -268,6 +285,8 @@ const INCOMING_TYPES: ReadonlySet<string> = new Set<IncomingMessage['type']>([
   'vehicle_position',
   'guardian_question',
   'trusted_alert',
+  'spoken',
+  'device_cue',
   'agent_trace',
   'error',
 ]);

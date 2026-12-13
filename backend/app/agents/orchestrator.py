@@ -60,6 +60,8 @@ MESSAGE_ROUTES: Mapping[tuple[str, str], AgentName] = {
 # Les questions du concierge ont un identifiant préfixé : une réponse au GARDIEN (A la lui remet) ne lui
 # est jamais envoyée par erreur.
 CONCIERGE_QUESTION_PREFIX = "cq-"
+# Questions du dernier mètre (« j'ai trouvé la voiture » / « je ne la trouve pas ») : réponses -> last_meter.
+LAST_METER_QUESTION_PREFIX = "lm-"
 
 # `requested` : remise à zéro (on n'y revient que par là) ; `driver_assigned` : le gardien retient le chauffeur
 # (A l'efface en cas de panne) ; `replacement_pending` : panne jugée cohérente par A, le gardien la résout.
@@ -129,6 +131,8 @@ class Orchestrator:
             agent = None
         if kind == "passenger_answered" and _is_concierge_question(getattr(event, "question_id", None)):
             agent = None  # le concierge la reçoit déjà par le message passenger_answer
+        elif kind == "passenger_answered" and _is_last_meter_question(getattr(event, "question_id", None)):
+            agent = "last_meter"
         if kind == "ride_state_changed" and str(getattr(event, "new", "")) not in GUARDIAN_RIDE_STATES:
             agent = None  # le gardien ne suit que la remise à zéro, l'affectation et la panne
         # Un changement d'état n'est jamais un doublon : une file PAR ÉTAT, pour qu'une remise à zéro et une
@@ -143,9 +147,24 @@ class Orchestrator:
             return
         kind = getattr(message, "type", "unknown")
         agent = MESSAGE_ROUTES.get((kind, sender_role))
-        if agent == "concierge" and _answers_someone_else(kind, message):
+        if agent == "concierge" and kind == "user_request" and (
+            _is_last_meter_question(getattr(message, "reply_to", None)) or self._claims("last_meter", course_id, message)
+        ):
+            agent = "last_meter"  # réponse parlée au dernier mètre, ou « je ne trouve pas la voiture » pendant le guidage
+        elif agent == "concierge" and _answers_someone_else(kind, message):
             agent = "guardian" if kind == "user_request" else None
         await self._dispatch(Job(course_id, kind, message, sender_role), agent, keep_latest=True)
+
+    def _claims(self, agent: AgentName, course_id: str, message: Any) -> bool:
+        """L'agent revendique-t-il ce message ? (règle de l'agent, synchrone ; une erreur vaut « non »)"""
+        claims = getattr(self._workers.get(agent), "claims", None)
+        if not callable(claims):
+            return False
+        try:
+            return bool(claims(course_id, message))
+        except Exception:
+            logger.exception("claims de %s en échec (course %s)", agent, course_id)
+            return False
 
     async def drain(self) -> None:
         """Attend la fin de tous les agents lancés (tests, arrêt propre)."""
@@ -233,6 +252,10 @@ def _answers_someone_else(kind: str, message: Any) -> bool:
 
 def _is_concierge_question(question_id: Any) -> bool:
     return str(question_id).startswith(CONCIERGE_QUESTION_PREFIX)
+
+
+def _is_last_meter_question(question_id: Any) -> bool:
+    return question_id is not None and str(question_id).startswith(LAST_METER_QUESTION_PREFIX)
 
 
 def _within_last_meter(event: Any) -> bool:

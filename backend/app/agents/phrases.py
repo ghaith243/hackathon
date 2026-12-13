@@ -1,4 +1,4 @@
-"""Catalogue FERMÉ des phrases dites au passager par le concierge et, sur une panne, par le gardien.
+"""Catalogue FERMÉ des phrases dites par le concierge, le gardien (panne) et le dernier mètre (passager et chauffeur).
 
 Chaque phrase a un identifiant stable, un texte français et des emplacements ({lieu}, {prix}, {minutes}…).
 Le mobile joue l'enregistrement darija qui porte le même identifiant, et la synthèse vocale ne lit que
@@ -82,12 +82,65 @@ _CATALOGUE = (
         "replacement_unavailable",
         "Aucun chauffeur formé à l'accompagnement n'est libre pour le moment. Un opérateur s'occupe de vous.",
     ),
+    # Dernier mètre : au passager (repère perceptible sans la vue) et au chauffeur (où est le passager, consignes).
+    _phrase(
+        "lm_passenger_guidance",
+        "Votre voiture est à {distance}. Elle s'arrête devant {repere}, à {distance_repere} {direction} de vous : "
+        "{indice}. Le chauffeur dira le mot « {code} ».",
+    ),
+    _phrase(
+        "lm_passenger_no_landmark",
+        "Votre voiture est à {distance}. Restez où vous êtes : le chauffeur vient vers vous et dira le mot « {code} ».",
+    ),
+    _phrase(
+        "lm_passenger_new_landmark",
+        "Autre repère : {repere}, à {distance_repere} {direction} de vous : {indice}. La voiture s'arrête là.",
+    ),
+    _phrase("lm_passenger_ringing", "Je fais sonner votre téléphone pour que le chauffeur vous entende. Restez où vous êtes."),
+    _phrase("lm_passenger_wait", "Le chauffeur vous cherche. Restez où vous êtes, il dira le mot « {code} »."),
+    _phrase(
+        "lm_passenger_driver_coming",
+        "Le chauffeur sort de la voiture et vient vers vous à pied. Restez où vous êtes, il dira le mot « {code} ».",
+    ),
+    _phrase("lm_found", "Parfait. Le chauffeur vous indique la portière. Bon trajet."),
+    _phrase("lm_closed", "Le guidage vers la voiture est terminé."),
+    _phrase("lm_unclear", "Je n'ai pas compris. Dites « je ne trouve pas la voiture » ou « j'ai trouvé la voiture »."),
+    _phrase(
+        "lm_driver_guidance",
+        "Le passager est aveugle ou malvoyant. Il vous attend devant {repere}, à {distance} {direction} de vous. "
+        "Arrêtez-vous là. Annoncez-vous à voix haute avec votre prénom et le mot « {code} », proposez votre bras "
+        "sans le tirer, et indiquez la portière arrière droite, côté trottoir.",
+    ),
+    _phrase(
+        "lm_driver_guidance_no_landmark",
+        "Le passager est aveugle ou malvoyant. Il vous attend au point de prise en charge, à {distance} {direction} "
+        "de vous. Annoncez-vous à voix haute avec votre prénom et le mot « {code} », proposez votre bras sans le "
+        "tirer, et indiquez la portière arrière droite, côté trottoir.",
+    ),
+    _phrase(
+        "lm_driver_new_landmark",
+        "Le passager ne trouve pas la voiture. Rejoignez {repere}, à {distance} {direction} de vous, et annoncez-vous "
+        "à voix haute avec le mot « {code} ».",
+    ),
+    _phrase(
+        "lm_driver_ringing",
+        "Le téléphone du passager sonne : écoutez et allez vers la sonnerie. Annoncez-vous à voix haute avec le mot "
+        "« {code} ».",
+    ),
+    _phrase(
+        "lm_driver_go_to_passenger",
+        "Le passager ne trouve toujours pas la voiture. Garez-vous, sortez et allez vers lui à pied en disant le mot "
+        "« {code} ». Proposez votre bras.",
+    ),
 )
 PHRASES: Mapping[str, Phrase] = MappingProxyType({p.id: p for p in _CATALOGUE})
 
 # Libellés des choix fixes d'une question (enregistrés en darija eux aussi).
 CHOICE_LABELS: Mapping[str, str] = MappingProxyType(
-    {"none": "Aucun de ces lieux", "yes": "Oui, annuler", "no": "Non, garder la course"}
+    {
+        "none": "Aucun de ces lieux", "yes": "Oui, annuler", "no": "Non, garder la course",
+        "found": "J'ai trouvé la voiture", "lost": "Je ne trouve pas la voiture",
+    }
 )
 
 

@@ -239,6 +239,26 @@ class TrustedAlert(_Strict):
     ts: AwareDatetime
 
 
+class Spoken(_Strict):
+    """Phrase à dire à voix haute à UN rôle (passager ou chauffeur). Envoyée à ce seul rôle, jamais relayée.
+
+    `phrase_id` vient d'un catalogue fermé (enregistrement darija côté mobile) ; `text` est la version française
+    complète, lue par la synthèse vocale s'il n'y a pas d'enregistrement."""
+
+    type: Literal["spoken"] = "spoken"
+    phrase_id: Ident
+    text: Annotated[str, Field(min_length=1, max_length=400)]
+    slots: dict[str, Annotated[str, Field(max_length=120)]] | None = None
+
+
+class DeviceCue(_Strict):
+    """Signal physique du téléphone du PASSAGER, sans texte : sonnerie (pour être repéré à l'oreille) ou vibration."""
+
+    type: Literal["device_cue"] = "device_cue"
+    pattern: Literal["ring", "alert_shared", "help_coming"]
+    duration_s: Annotated[int, Field(ge=1, le=30)] | None = None
+
+
 class AgentTrace(_Strict):
     type: Literal["agent_trace"] = "agent_trace"
     agent: Literal[
@@ -277,6 +297,8 @@ ServerMessage = Annotated[
         VehiclePosition,
         GuardianQuestion,
         TrustedAlert,
+        Spoken,
+        DeviceCue,
         AgentTrace,
         ErrorMessage,
     ],

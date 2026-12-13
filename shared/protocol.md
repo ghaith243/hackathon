@@ -280,6 +280,34 @@ qui est un fait envoyé par un téléphone. Un client qui envoie `vehicle_positi
 {"type": "trusted_alert", "level": "critical", "text": "Un choc a été détecté et Sami n'a pas répondu. Dernière position connue ci-jointe.", "position": {"lat": 36.8102, "lon": 10.1947}, "ts": "2026-12-13T09:52:55Z"}
 ```
 
+### `spoken` — phrase à dire à voix haute (ajout B, dernier mètre)
+
+Envoyé à **un seul rôle** (passager ou chauffeur), jamais relayé aux autres. Le mobile joue l'enregistrement darija
+de `phrase_id` s'il existe, sinon il lit `text` par synthèse vocale (« jamais de silence »).
+
+| Champ | Type | |
+|---|---|---|
+| `phrase_id` | identifiant (`[A-Za-z0-9_-]`, ≤ 64) | phrase du catalogue fermé (backend/app/agents/phrases.py) |
+| `text` | chaîne 1 à 400 | texte français complet |
+| `slots` | objet chaîne → chaîne (≤ 120) | optionnel : valeurs variables (lieu, durée, mot code…) |
+
+```json
+{"type": "spoken", "phrase_id": "lm_driver_guidance", "text": "Le passager attend devant la pharmacie, à 30 mètres au nord-est. Annoncez-vous avec le mot « jasmin », proposez votre bras, indiquez la portière arrière droite.", "slots": {"repere": "la pharmacie", "code": "jasmin"}}
+```
+
+### `device_cue` — signal physique du téléphone du passager (ajout B)
+
+Envoyé **au passager seul**. Aucun texte : le téléphone sonne ou vibre.
+
+| Champ | Type | |
+|---|---|---|
+| `pattern` | `"ring"` (sonner pour être repéré à l'oreille par le chauffeur) \| `"alert_shared"` (vibration : son proche et un opérateur suivent le trajet) \| `"help_coming"` (vibration : de l'aide arrive) | |
+| `duration_s` | entier 1 à 30 | optionnel (sonnerie) |
+
+```json
+{"type": "device_cue", "pattern": "ring", "duration_s": 10}
+```
+
 ### `agent_trace` — ligne de trace d'un agent
 
 Reflet du journal (Command) : chaque action d'agent y est écrite.
