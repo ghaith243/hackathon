@@ -320,7 +320,10 @@ class RideRegistry:
         distance_km: float | None = None,
         duration_min: float | None = None,
     ) -> Ride:
-        if ride_id in self._rides:
+        existing = self._rides.get(ride_id)
+        # Une course TERMINÉE (arrivée, annulée) peut être remplacée par une nouvelle réservation du même identifiant
+        # (course de démo à identifiant fixe : on recommande après l'arrivée). Une course active reste protégée.
+        if existing is not None and existing.state not in _TERMINAL_STATES:
             raise DuplicateRide(f"La course {ride_id} existe déjà")
         ride = Ride(
             ride_id=ride_id,

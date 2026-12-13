@@ -37,6 +37,7 @@ import { DRIVER_BUTTON_HEIGHT, driverColors, driverFont, fonts, motion, radius, 
 import { PressableScale } from '@/components/ui/PressableScale';
 import { Reveal } from '@/components/ui/Reveal';
 import { MIN_TOUCH } from '@/theme';
+import type { RideState } from '@/protocol';
 import { useRideStore } from '@/store/rideStore';
 import { sayText } from '@/voice/speaker';
 import { rideSocket } from '@/ws/client';
@@ -53,6 +54,15 @@ const INTRO = [
   "À l'arrivée :",
 ].join(' ');
 const ORDINALS = ['Un', 'Deux', 'Trois'];
+
+/** États où une course acceptée est en cours (le serveur les garde, même si on quitte l'écran). */
+const UNDER_WAY_TEXT: Partial<Record<RideState, string>> = {
+  driver_en_route: 'Vous êtes en route vers le point de prise en charge.',
+  driver_arrived: 'Vous êtes au point de prise en charge.',
+  picked_up: 'La passagère est à bord.',
+  in_progress: `Trajet en cours vers ${request.destination}.`,
+};
+const UNDER_WAY = new Set(Object.keys(UNDER_WAY_TEXT) as RideState[]);
 
 export default function DriverRequestScreen() {
   const insets = useSafeAreaInsets();
@@ -152,6 +162,30 @@ export default function DriverRequestScreen() {
     setSimulated(true);
     setRequestId((id) => id + 1);
   };
+
+  // Le serveur garde la course : en revenant ici pendant une course, on la reprend au lieu de tout recommencer.
+  if (!showing && rideState !== null && UNDER_WAY.has(rideState)) {
+    return (
+      <View style={[styles.screen, styles.waiting, { paddingBottom: insets.bottom + spacing.lg }]}>
+        <Reveal index={0} style={styles.waitingTop}>
+          <WaitingPulse />
+          <Text style={styles.waitingTitle} accessibilityRole="header">
+            Course en cours avec {request.passengerName}
+          </Text>
+          <Text style={styles.waitingText}>{UNDER_WAY_TEXT[rideState]}</Text>
+        </Reveal>
+        <Reveal index={1} style={styles.fullWidth}>
+          <PressableScale
+            onPress={() => router.push('/chauffeur/prise-en-charge')}
+            accessibilityRole="button"
+            accessibilityLabel="Reprendre la course en cours"
+            style={[styles.button, styles.accept]}>
+            <Text style={[styles.buttonText, styles.acceptText]}>Reprendre la course</Text>
+          </PressableScale>
+        </Reveal>
+      </View>
+    );
+  }
 
   if (!showing) {
     return (

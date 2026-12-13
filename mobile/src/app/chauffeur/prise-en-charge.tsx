@@ -39,6 +39,8 @@ import { router } from 'expo-router';
 
 import { DEMO_PICKUP, DEMO_REQUEST, formatDistance, ON_SITE_M } from '@/chauffeur/demo';
 import { ProgressBar, RafikVoiceBar } from '@/chauffeur/motion';
+import { useDemoRoute } from '@/chauffeur/route';
+import { TripMap } from '@/chauffeur/TripMap';
 import { DRIVER_BUTTON_HEIGHT, driverColors, driverFont, fonts, motion, radius, spacing } from '@/chauffeur/theme';
 import { PressableScale } from '@/components/ui/PressableScale';
 import { Reveal } from '@/components/ui/Reveal';
@@ -68,26 +70,35 @@ export default function DriverPickupScreen() {
   const live = vehicle && !onTrip && !finished ? Math.round(distanceM(vehicle, DEMO_PICKUP)) : null;
   const shownDistance = live ?? request.closeDistanceM;
   const onSite = rideState === 'driver_arrived' || (live !== null && live <= ON_SITE_M);
-  const doneCount = CHECKS.filter((c) => checked[c.id]).length;
+  const route = useDemoRoute();
+  // Le serveur garde la course : en revenant sur cet écran, une course déjà démarrée le reste (cases cochées).
+  const tripStarted = started || onTrip || finished;
+  const boxes = tripStarted ? { presented: true, code: true, seated: true } : checked;
+  const doneCount = CHECKS.filter((c) => boxes[c.id]).length;
   const allChecked = doneCount === CHECKS.length;
-  const canStart = allChecked && !started;
+  const canStart = allChecked && !tripStarted;
 
   useEffect(() => {
     // Mis à la suite de « Course acceptée » (pas d'interruption) : rien n'est coupé en plein milieu.
-    announce(`Rejoignez ${request.passengerName}, ${request.pickupLandmark}. Code sonore : ${request.codeWord}.`);
+    const state = useRideStore.getState().rideState;
+    if (state === 'picked_up' || state === 'in_progress') {
+      announce(`Course en cours avec ${request.passengerName}, direction ${request.destination}.`);
+    } else if (state !== 'arrived') {
+      announce(`Rejoignez ${request.passengerName}, ${request.pickupLandmark}. Code sonore : ${request.codeWord}.`);
+    }
     return () => stopSpeaking();
   }, []);
 
   // Sur place : les gestes d'arrivée, dits une fois.
   useEffect(() => {
-    if (!onSite || started) return;
+    if (!onSite || tripStarted) return;
     haptics.attention();
     announce(
       `Vous êtes arrivé. ${request.passengerName} est ${request.pickupLandmark}, à votre ${request.side}. ` +
         `Annoncez-vous, dites le code ${request.codeWord}, puis proposez votre bras.`,
       { interrupt: true },
     );
-  }, [onSite, started]);
+  }, [onSite, tripStarted]);
 
   // Fin de course : décidée par le serveur (voiture arrivée à destination).
   useEffect(() => {
@@ -138,17 +149,32 @@ export default function DriverPickupScreen() {
           <Text
             style={styles.title}
             accessibilityRole="header"
-            accessibilityLabel={`${request.passengerName} est à ${shownDistance} mètres, ${request.pickupLandmark}, à votre ${request.side}`}>
-            {request.passengerName} est à{'\n'}
-            <Text style={styles.titleHero}>{formatDistance(shownDistance)}</Text>
+            accessibilityLabel={
+              tripStarted
+                ? `${request.passengerName} à bord, direction ${request.destination}`
+                : `${request.passengerName} est à ${shownDistance} mètres, ${request.pickupLandmark}, à votre ${request.side}`
+            }>
+            {tripStarted ? `${request.passengerName} à bord,\ndirection` : `${request.passengerName} est à`}
+            {'\n'}
+            <Text style={styles.titleHero}>{tripStarted ? request.destination : formatDistance(shownDistance)}</Text>
           </Text>
-          <Text style={styles.landmark} importantForAccessibility="no" accessibilityElementsHidden>
-            {capitalize(request.pickupLandmark)}, à votre <Text style={styles.landmarkSide}>{request.side}</Text>
-          </Text>
+          {tripStarted ? null : (
+            <Text style={styles.landmark} importantForAccessibility="no" accessibilityElementsHidden>
+              {capitalize(request.pickupLandmark)}, à votre <Text style={styles.landmarkSide}>{request.side}</Text>
+            </Text>
+          )}
         </Reveal>
 
         <Reveal index={2}>
-          <PositionSketch />
+          {tripStarted && route ? (
+            <TripMap
+              route={route}
+              car={vehicle}
+              label={finished ? `Arrivé à ${request.destination}` : `Itinéraire vers ${request.destination}, voiture en route`}
+            />
+          ) : (
+            <PositionSketch />
+          )}
         </Reveal>
 
         <Reveal index={3}>
@@ -184,7 +210,7 @@ export default function DriverPickupScreen() {
             </View>
             <ProgressBar value={doneCount / CHECKS.length} />
             {CHECKS.map((c) => (
-              <CheckRow key={c.id} label={c.label} checked={checked[c.id]} onToggle={() => toggle(c.id, c.label)} />
+              <CheckRow key={c.id} label={c.label} checked={boxes[c.id]} onToggle={() => toggle(c.id, c.label)} />
             ))}
           </View>
         </Reveal>
@@ -199,7 +225,7 @@ export default function DriverPickupScreen() {
             <Text style={styles.startedTitle}>Course terminée</Text>
             <Text style={styles.startedText}>Arrivé à {request.destination}</Text>
           </Animated.View>
-        ) : started ? (
+        ) : tripStarted ? (
           <Animated.View
             entering={FadeInDown.springify().damping(motion.spring.damping).stiffness(motion.spring.stiffness)}
             style={styles.startedBanner}
@@ -222,7 +248,7 @@ export default function DriverPickupScreen() {
             <Text style={[styles.buttonText, styles.ringText]}>Terminer</Text>
           </PressableScale>
         ) : (
-          <StartButton ready={canStart} started={started} onPress={start} />
+          <StartButton ready={canStart} started={tripStarted} onPress={start} />
         )}
       </View>
     </View>

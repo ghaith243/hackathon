@@ -924,3 +924,15 @@ def test_accepting_a_just_confirmed_ride_continues_it_without_a_new_request():
         return _states(w)[before:]
 
     assert run(scenario) == ["driver_en_route", "driver_arrived"]
+
+
+def test_a_finished_ride_can_be_booked_again_with_the_same_id():
+    async def scenario(w: World):
+        await w.trigger(S.RESET)
+        await _drive_to_the_end(w)
+        rides = w.demos._rides
+        assert rides.get(w.ride).state is RideState.ARRIVED
+        rides.create(w.ride, passenger_id="p2", destination=Place(lat=36.81, lon=10.19), price_millimes=5000)
+        return rides.get(w.ride).state, rides.get(w.ride).passenger_id
+
+    assert run(scenario) == (RideState.REQUESTED, "p2")
