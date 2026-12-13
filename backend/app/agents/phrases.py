@@ -1,4 +1,4 @@
-"""Catalogue FERMÉ des phrases dites au passager par le concierge.
+"""Catalogue FERMÉ des phrases dites au passager par le concierge et, sur une panne, par le gardien.
 
 Chaque phrase a un identifiant stable, un texte français et des emplacements ({lieu}, {prix}, {minutes}…).
 Le mobile joue l'enregistrement darija qui porte le même identifiant, et la synthèse vocale ne lit que
@@ -71,6 +71,17 @@ _CATALOGUE = (
     _phrase("question_closed", "Cette question n'est plus valable. Dites-moi ce que vous souhaitez."),
     _phrase("nothing_to_cancel", "Vous n'avez pas de course en cours."),
     _phrase("service_unavailable", "Le service est momentanément indisponible. Réessayez dans un instant."),
+    # Panne (gardien) : dites à voix haute, le chauffeur sait déjà puisque c'est lui qui l'a déclarée.
+    _phrase("breakdown_replacing", "{ancien} signale une panne, je vous commande une autre voiture."),
+    _phrase(
+        "replacement_coming",
+        "{nouveau} arrive dans {minutes}. Voiture : {voiture}. Le trajet avec {ancien} ne vous sera pas facturé.",
+    ),
+    _phrase("replacement_coming_pickup", "{nouveau} arrive dans {minutes}. Voiture : {voiture}. Le prix de votre course ne change pas."),
+    _phrase(
+        "replacement_unavailable",
+        "Aucun chauffeur formé à l'accompagnement n'est libre pour le moment. Un opérateur s'occupe de vous.",
+    ),
 )
 PHRASES: Mapping[str, Phrase] = MappingProxyType({p.id: p for p in _CATALOGUE})
 

@@ -43,7 +43,7 @@ EVENT_ROUTES: Mapping[str, AgentName] = {
     "shock_suspected": "guardian",
     "driver_declared": "guardian",
     "passenger_answered": "guardian",  # bouton d'une question du superviseur (« ça va » / « aide »)
-    "ride_state_changed": "guardian",  # remise à zéro d'une course (démo) : le gardien oublie son dossier
+    "ride_state_changed": "guardian",  # remise à zéro, affectation, panne (voir GUARDIAN_RIDE_STATES)
     "driver_approaching": "last_meter",  # nom d'événement à confirmer avec A
 }
 
@@ -61,7 +61,9 @@ MESSAGE_ROUTES: Mapping[tuple[str, str], AgentName] = {
 # est jamais envoyée par erreur.
 CONCIERGE_QUESTION_PREFIX = "cq-"
 
-RESET_STATE = "requested"  # une course ne revient à `requested` que par une remise à zéro (cf. superviseur de A)
+# `requested` : remise à zéro (on n'y revient que par là) ; `driver_assigned` : le gardien retient le chauffeur
+# (A l'efface en cas de panne) ; `replacement_pending` : panne jugée cohérente par A, le gardien la résout.
+GUARDIAN_RIDE_STATES = frozenset({"requested", "driver_assigned", "replacement_pending"})
 
 # Garde de routage, pas un calcul : la distance vient de l'événement publié par A.
 LAST_METER_RADIUS_M = 50.0
@@ -127,9 +129,12 @@ class Orchestrator:
             agent = None
         if kind == "passenger_answered" and _is_concierge_question(getattr(event, "question_id", None)):
             agent = None  # le concierge la reçoit déjà par le message passenger_answer
-        if kind == "ride_state_changed" and str(getattr(event, "new", "")) != RESET_STATE:
-            agent = None  # seule la remise à zéro intéresse le gardien
-        await self._dispatch(Job(course_id, kind, event), agent, keep_latest=False)
+        if kind == "ride_state_changed" and str(getattr(event, "new", "")) not in GUARDIAN_RIDE_STATES:
+            agent = None  # le gardien ne suit que la remise à zéro, l'affectation et la panne
+        # Un changement d'état n'est jamais un doublon : une file PAR ÉTAT, pour qu'une remise à zéro et une
+        # affectation en attente ne s'écrasent pas l'une l'autre.
+        lane = f"{kind}:{getattr(event, 'new', '')}" if kind == "ride_state_changed" else None
+        await self._dispatch(Job(course_id, kind, event), agent, keep_latest=lane is not None, lane=lane)
 
     async def handle_message(self, course_id: str, sender_role: str, message: Any) -> None:
         signal = self._emergency.check_message(course_id, sender_role, message)
@@ -172,11 +177,13 @@ class Orchestrator:
     # Routage et anti-doublon
     # ------------------------------------------------------------------ #
 
-    async def _dispatch(self, job: Job, agent: AgentName | None, *, keep_latest: bool) -> None:
+    async def _dispatch(
+        self, job: Job, agent: AgentName | None, *, keep_latest: bool, lane: str | None = None
+    ) -> None:
         if agent is None or agent not in self._workers:
             await self._trace.decision(job.course_id, "orchestrator", "ignored", f"{job.kind} : aucun agent")
             return
-        key: _Key = (job.course_id, agent, job.kind)
+        key: _Key = (job.course_id, agent, lane or job.kind)
         if key in self._running:
             if keep_latest:
                 self._pending[key] = job

@@ -17,6 +17,13 @@ Branché sur le superviseur de sûreté de A (`GuardianAdvisor`), par RÈGLES, s
   dit pourquoi, l'opérateur reçoit les faits, le passager sent une vibration, et le gardien continue de surveiller.
 Le superviseur reste le seul à poser les questions et à prévenir le proche : pas de double alerte.
 
+Panne déclarée par le chauffeur (avec `breakdown`, module breakdown.py) : le gardien RÉSOUT le problème.
+- Cohérente (A met la course en `replacement_pending`, voiture à l'arrêt) : passager prévenu, nouveau chauffeur
+  labellisé, `driver_assigned` puis `driver_en_route`, trajet en panne non facturé, proche informé ; le
+  dernier mètre se ré-arme pour la nouvelle voiture. Tout par règles, via la passerelle d'outils (journal).
+- Incohérente (la voiture roule encore après le délai de vérification de A) : pas de remplacement,
+  surveillance renforcée.
+
 Vie privée : la trace du gardien (et son registre d'outils) se branche sur le PROCHE SEUL (`trace.role_sink`),
 comme celle du superviseur. Le chauffeur ne doit jamais lire « alerte maintenue » ni « alerte silencieuse ».
 """
@@ -28,6 +35,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, fields, is_dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,13 +43,15 @@ from app.core.alerts import AlertFacts, Decision, Level, PassengerResponse
 from app.protocol import RideState
 from app.safety.supervisor import Advice
 
+from .breakdown import STOP_SPEED_MPS, BreakdownDesk, spoken_name
 from .emergency import EmergencySignal
+from .phrases import format_minutes, render
 
 from .guardian_tools import GuardianToolbox, interpret_reply
 from .journal import Authorization, to_jsonable
 from .llm.base import LLMClient, LLMError, LLMResponse, Message, ToolCall
 from .orchestrator import Job
-from .tools import SENSITIVE_TOOLS, ToolContext, ToolOutcome, ToolRegistry
+from .tools import ToolContext, ToolOutcome, ToolRegistry
 from .trace import TraceEmitter
 
 logger = logging.getLogger("rafik.guardian")
@@ -54,6 +64,9 @@ DEFAULT_DEADLINE_S = 90.0
 MAX_CONCLUSION_CHARS = 300
 WATCH_INTERVAL_S = 30.0  # revérification de la matrice pendant une alerte maintenue (sans LLM)
 MAX_WATCH_CHECKS = 20  # 10 min : au-delà, le superviseur et l'opérateur gardent seuls la main
+REINFORCED_INTERVAL_S = 10.0  # surveillance renforcée après une panne incohérente
+# Délai avant de juger une panne : le même que la revérification d'arrêt du superviseur de A (stop_check_s).
+COHERENCE_DELAY_S = 2.0
 REPLY_KINDS = frozenset({"passenger_answered", "user_request"})  # bouton, ou réponse parlée (reply_to)
 DISTRESS_RULE = "detresse_silencieuse"
 _DISTRESS_FALLBACK = (
@@ -66,6 +79,8 @@ ADVICE_WORDING: Mapping[str, str] = {
     "deviation": "La voiture a quitté l'itinéraire prévu. Le chauffeur vous a-t-il prévenu d'un détour ?",
     "prolonged_stop": "La voiture est arrêtée depuis plusieurs minutes. Le chauffeur vous a-t-il dit pourquoi ?",
     "breakdown": "Le chauffeur signale une panne. Vous a-t-il expliqué la suite ?",
+    # même règle, mais la voiture roule : formulation propre au cas incohérent (choisie dans `advise`)
+    "breakdown_moving": "Le chauffeur signale une panne, mais la voiture roule encore. Vous a-t-il expliqué ce qui se passe ?",
     "driver_signal": "Le chauffeur a signalé un imprévu. Vous a-t-il expliqué ce qui se passe ?",
 }
 # Jamais envoyés au LLM : la position n'aide pas à raisonner et ne doit pas quitter nos serveurs.
@@ -78,7 +93,10 @@ def load_prompt(path: Path = PROMPT_PATH) -> str:
 
 @dataclass(frozen=True)
 class GuardianReport:
-    outcome: Literal["concluded", "handed_off", "handoff_failed", "degraded", "reply_noted", "alert_kept", "reset"]
+    outcome: Literal[
+        "concluded", "handed_off", "handoff_failed", "degraded", "reply_noted", "alert_kept", "reset",
+        "replaced", "replacement_failed", "breakdown_checked",
+    ]
     steps: int
     conclusion: str | None = None
 
@@ -99,6 +117,9 @@ class Guardian:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         watch_interval_s: float = WATCH_INTERVAL_S,
         max_watch_checks: int = MAX_WATCH_CHECKS,
+        breakdown: BreakdownDesk | None = None,
+        coherence_delay_s: float = COHERENCE_DELAY_S,
+        reinforced_interval_s: float = REINFORCED_INTERVAL_S,
     ) -> None:
         self.toolbox = toolbox
         self._llm = llm
@@ -110,7 +131,10 @@ class Guardian:
         self._sleep = sleep
         self._watch_interval_s = watch_interval_s
         self._max_watch_checks = max_watch_checks
-        self._watchers: dict[str, asyncio.Task[None]] = {}
+        self.breakdown = breakdown
+        self._coherence_delay_s = coherence_delay_s
+        self._reinforced_interval_s = reinforced_interval_s
+        self._watchers: dict[tuple[str, str], asyncio.Task[None]] = {}  # (course, type de surveillance)
         self._background: set[asyncio.Task[None]] = set()
 
     # ------------------------------------------------------------------ #
@@ -123,7 +147,8 @@ class Guardian:
             self._start_silent_alarm(ride_id)
             return Advice(accelerate=True)
         if decision.level == Level.WATCH:
-            wording = next((ADVICE_WORDING[r] for r in decision.rules if r in ADVICE_WORDING), None)
+            rules = ["breakdown_moving" if r == "breakdown" and not facts.vehicle_stopped else r for r in decision.rules]
+            wording = next((ADVICE_WORDING[r] for r in rules if r in ADVICE_WORDING), None)
             return Advice(wording=wording)
         return Advice(accelerate=decision.level >= Level.EMERGENCY)
 
@@ -159,6 +184,17 @@ class Guardian:
     # Réponse du passager : « ça va » ne ferme pas une alerte verrouillée
     # ------------------------------------------------------------------ #
 
+    async def _guarded(self, coro: Any, job: Job) -> GuardianReport:
+        """Les chemins de règles ne lèvent jamais vers l'orchestrateur : une panne devient « degraded », tracée."""
+        try:
+            return await coro
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("gardien en échec (course %s, %s)", job.course_id, job.kind)
+            await self._trace.decision(job.course_id, "guardian", "degraded", f"{job.kind} : erreur interne")
+            return GuardianReport("degraded", 0)
+
     async def _on_reply(self, job: Job) -> GuardianReport:
         course_id = job.course_id
         response = interpret_reply(getattr(job.payload, "choice_id", None), getattr(job.payload, "text", None))
@@ -176,15 +212,117 @@ class Guardian:
         await self._keep_alert_open(ToolContext(course_id=course_id, agent="guardian"), decision, kept)
         return GuardianReport("alert_kept", 0)
 
-    def _on_ride_state(self, job: Job) -> GuardianReport:
-        """Seule la remise à zéro (retour à `requested`) efface le dossier : l'arrivée ne coupe pas la sûreté."""
-        if getattr(job.payload, "new", None) != RideState.REQUESTED:
+    async def _on_ride_state(self, job: Job) -> GuardianReport:
+        """Remise à zéro : le dossier est effacé (l'arrivée, elle, ne coupe pas la sûreté). Affectation : on retient
+        le chauffeur. Panne jugée cohérente par A : on la résout."""
+        new, course_id = getattr(job.payload, "new", None), job.course_id
+        if new == RideState.REQUESTED:
+            self.toolbox.reset(course_id)
+            if self.breakdown is not None:
+                self.breakdown.forget(course_id)
+            for key in [k for k in self._watchers if k[0] == course_id]:
+                self._watchers.pop(key).cancel()
+            return GuardianReport("reset", 0)
+        if self.breakdown is None:
             return GuardianReport("reply_noted", 0)
-        self.toolbox.reset(job.course_id)
-        watcher = self._watchers.pop(job.course_id, None)
-        if watcher is not None:
-            watcher.cancel()
-        return GuardianReport("reset", 0)
+        if new == RideState.DRIVER_ASSIGNED:
+            self.breakdown.remember_driver(course_id)
+            return GuardianReport("reply_noted", 0)
+        if new == RideState.REPLACEMENT_PENDING:
+            return await self._resolve_breakdown(ToolContext(course_id=course_id, agent="guardian"), job.payload.previous)
+        return GuardianReport("reply_noted", 0)
+
+    # ------------------------------------------------------------------ #
+    # Panne : l'agent résout le problème (règles, sans LLM)
+    # ------------------------------------------------------------------ #
+
+    async def _resolve_breakdown(self, ctx: ToolContext, previous: RideState) -> GuardianReport:
+        desk, course_id = self.breakdown, ctx.course_id
+        if desk is None:
+            return GuardianReport("replacement_failed", 0)
+        desk.note_breakdown(course_id, previous)
+        old = spoken_name(desk.broken_driver(course_id))
+        await self._tell_by_rule(ctx, render("breakdown_replacing", ancien=old).text)
+        if not desk.can_replace(course_id):
+            return GuardianReport("replacement_failed", 0)
+        outcome = await self._run_tool(
+            ctx, ToolCall(id="rule-replace_driver", name="replace_driver", arguments={}),
+            "Panne jugée cohérente par A (voiture à l'arrêt) : remplacement automatique (règle).",
+            Authorization.rule(course_id=course_id, tool="replace_driver", name="panne_coherente"),
+        )
+        replacement = desk.replacement(course_id)
+        if replacement is None and not desk.can_replace(course_id):
+            # La course a changé entre-temps (remise à zéro, annulation) : rien à annoncer, rien à alerter.
+            await self._trace.decision(course_id, "guardian", "replacement_failed",
+                                       f"course passée en {desk.ride_state(course_id)} : remplacement abandonné")
+            return GuardianReport("replacement_failed", 0)
+        if replacement is None:
+            await self._tell_by_rule(ctx, render("replacement_unavailable").text)
+            await self._alert_operator_by_rule(
+                ctx, f"Panne de {old} : aucun chauffeur remplaçant avec le label d'assistance n'a pu être affecté "
+                     f"({outcome.status}). Le passager attend ; la course reste en attente de remplacement "
+                     "(jamais annulée par l'agent).",
+                "remplacement_impossible", even_if_alerted=True,
+            )
+            await self._trace.decision(course_id, "guardian", "replacement_failed", "aucun remplaçant : opérateur prévenu")
+            return GuardianReport("replacement_failed", 0)
+
+        new, minutes = replacement.new_driver, format_minutes(replacement.minutes)
+        phrase = (
+            render("replacement_coming", nouveau=spoken_name(new), minutes=minutes, voiture=new.car, ancien=old)
+            if replacement.on_board
+            else render("replacement_coming_pickup", nouveau=spoken_name(new), minutes=minutes, voiture=new.car)
+        )
+        await self._tell_by_rule(ctx, phrase.text)
+        if desk.can_inform(course_id):
+            await self._run_tool(
+                ctx, ToolCall(id="rule-inform_relative", name="inform_relative", arguments={}),
+                "Remplacement effectué : le proche est informé (règle).",
+                Authorization.rule(course_id=course_id, tool="inform_relative", name="panne_remplacement"),
+            )
+        fare = replacement.fare
+        await self._trace.decision(
+            course_id, "guardian", "resolved",
+            f"Panne résolue sans intervention humaine : {spoken_name(new)} ({new.car}, label d'assistance) arrive "
+            f"dans {minutes} ; trajet en panne facturé {fare.broken_leg_millimes} millimes, à payer "
+            f"{fare.charged_millimes} au lieu de {fare.quoted_millimes} ; dernier mètre ré-armé sur "
+            f"{'le lieu de la panne' if replacement.on_board else 'le point de départ'}.",
+        )
+        return GuardianReport("replaced", 0)
+
+    async def _check_breakdown(self, ctx: ToolContext, declared_at: datetime | None) -> GuardianReport:
+        """Panne déclarée : cohérente seulement si la voiture est à l'arrêt (même règle et même délai que A)."""
+        desk, course_id = self.breakdown, ctx.course_id
+        if desk is None:
+            return GuardianReport("breakdown_checked", 0)
+        await self._sleep(self._coherence_delay_s)
+        speed = desk.vehicle_speed_mps(course_id)
+        # A a déjà jugé la panne cohérente (remplacement en cours, ou fait depuis la déclaration) : la vitesse lue
+        # maintenant pourrait être celle de la NOUVELLE voiture.
+        replacing = desk.replaced_since(course_id, declared_at) or desk.ride_state(course_id) in (RideState.REPLACEMENT_PENDING, RideState.DRIVER_ASSIGNED)
+        if replacing or (speed is not None and speed < STOP_SPEED_MPS):
+            await self._trace.decision(course_id, "guardian", "breakdown_coherent", "panne cohérente : voiture à l'arrêt")
+            return GuardianReport("breakdown_checked", 0)
+        how = f"la voiture roule à {round(speed * 3.6)} km/h" if speed is not None else "la vitesse est inconnue"
+        await self._trace.decision(
+            course_id, "guardian", "breakdown_incoherent",
+            f"Panne déclarée mais {how} : incohérent, pas de remplacement. Surveillance renforcée "
+            f"(toutes les {self._reinforced_interval_s:g} s).",
+        )
+        self._start_watch(course_id, interval_s=self._reinforced_interval_s, floor=Level.WATCH,
+                          label="surveillance renforcée")
+        return GuardianReport("breakdown_checked", 0)
+
+    async def _tell_by_rule(self, ctx: ToolContext, text: str) -> None:
+        """À voix haute si possible ; sinon (alerte en cours) par vibration, jamais de silence ; rien en détresse."""
+        call = ToolCall(id="rule-tell", name="tell_passenger", arguments={"text": text[:200]})
+        outcome = await self._run_tool(ctx, call, "Information du passager (règle).", None)
+        result = outcome.observation.get("result") if outcome.ok else None
+        if isinstance(result, Mapping) and result.get("annonce") == "faite":
+            return
+        if self.toolbox.is_silent(ctx.course_id) or (await self.toolbox.current_decision(ctx.course_id)).silent:
+            return
+        await self._vibrate_by_rule(ctx, "help_coming")
 
     async def _keep_alert_open(self, ctx: ToolContext, decision: Decision, kept: PassengerResponse) -> None:
         course_id = ctx.course_id
@@ -233,23 +371,28 @@ class Guardian:
     # Surveillance continue (règles, sans LLM) : le gardien ne ferme jamais l'alerte
     # ------------------------------------------------------------------ #
 
-    def _start_watch(self, course_id: str) -> None:
-        if course_id in self._watchers:
+    def _start_watch(
+        self, course_id: str, *, interval_s: float | None = None, floor: Level = Level.ALERT, label: str = "vérification"
+    ) -> None:
+        key = (course_id, label)  # une surveillance renforcée et une surveillance d'alerte coexistent
+        if key in self._watchers:
             return
-        task = self._in_background(self._watch(course_id))
-        self._watchers[course_id] = task
-        task.add_done_callback(lambda t: self._watchers.pop(course_id, None) if self._watchers.get(course_id) is t else None)
+        interval = self._watch_interval_s if interval_s is None else interval_s
+        task = self._in_background(self._watch(course_id, interval, floor, label))
+        self._watchers[key] = task
+        task.add_done_callback(lambda t: self._watchers.pop(key, None) if self._watchers.get(key) is t else None)
 
-    async def _watch(self, course_id: str) -> None:
-        n, highest = self._max_watch_checks, Level.ALERT
+    async def _watch(self, course_id: str, interval_s: float, floor: Level, label: str) -> None:
+        """S'arrête si le niveau passe sous `floor` (course remise à zéro). Ne ferme jamais rien lui-même."""
+        n, highest = self._max_watch_checks, floor
         for i in range(1, n + 1):
-            await self._sleep(self._watch_interval_s)
+            await self._sleep(interval_s)
             try:
                 decision = await self.toolbox.current_decision(course_id)
             except Exception:  # panne passagère du moniteur : on réessaie au tour suivant
                 logger.exception("vérification %d/%d impossible (course %s)", i, n, course_id)
                 continue
-            if decision.level < Level.ALERT:  # course remise à zéro par A : plus rien à surveiller
+            if decision.level < floor:  # course remise à zéro par A : plus rien à surveiller
                 await self._trace.decision(course_id, "guardian", "watch", "plus d'alerte en cours : surveillance arrêtée")
                 return
             if decision.level > highest:
@@ -258,7 +401,8 @@ class Guardian:
                 await self._trace.decision(course_id, "guardian", "accelerate", f"niveau monté à {highest.label}")
             await self._trace.decision(
                 course_id, "guardian", "watch",
-                f"vérification {i}/{n} (règles) : niveau {decision.level.label}, alerte toujours ouverte",
+                f"{label} {i}/{n} (règles) : niveau {decision.level.label}"
+                + (", alerte toujours ouverte" if decision.level >= Level.ALERT else ""),
             )
         await self._trace.decision(
             course_id, "guardian", "watch", "durée de surveillance atteinte : l'alerte reste ouverte, le superviseur garde la main"
@@ -289,7 +433,9 @@ class Guardian:
         """Ne lève jamais : toute panne imprévue devient un rapport « degraded »."""
         ctx = ToolContext(course_id=job.course_id, agent="guardian")
         if job.kind == "ride_state_changed":
-            return self._on_ride_state(job)
+            return await self._guarded(self._on_ride_state(job), job)
+        if job.kind == "driver_declared" and self.breakdown is not None and getattr(job.payload, "kind", None) == "breakdown":
+            return await self._guarded(self._check_breakdown(ctx, getattr(job.payload, "at", None)), job)
         if job.kind in REPLY_KINDS:
             try:
                 return await self._on_reply(job)
@@ -349,7 +495,7 @@ class Guardian:
 
     async def _execute(self, ctx: ToolContext, call: ToolCall, reason: str | None) -> ToolOutcome:
         """L'autorisation des outils sensibles est fabriquée ici, par le code, sous verrou de course."""
-        if call.name not in SENSITIVE_TOOLS:
+        if not self._registry.is_sensitive(call.name):
             return await self._run_tool(ctx, call, reason, None)
         async with self.toolbox.sensitive_lock(ctx.course_id):
             try:

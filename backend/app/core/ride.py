@@ -303,6 +303,24 @@ class RideRegistry:
     def all(self) -> list[Ride]:
         return list(self._rides.values())
 
+    async def relocate_pickup(self, ride_id: str, place: Place, *, reason: str | None = None) -> Ride:
+        """Nouveau point de prise en charge APRÈS UNE PANNE : là où le passager attend la voiture de remplacement.
+
+        Seulement en `replacement_pending` (lève `RideError` sinon, sans rien modifier). Le chauffeur suivant
+        est un nouveau chauffeur : le suivi d'approche (geo/approach.py) repart d'un moniteur neuf, qui vise ce point.
+        Ajouté par B (remplacement après panne), avec l'accord de l'équipe.
+        """
+        ride = self.get(ride_id)
+        async with ride.lock:  # pas de changement de point au milieu d'une transition
+            if ride.state != RideState.REPLACEMENT_PENDING:
+                raise RideError(
+                    f"le point de prise en charge ne change qu'en {RideState.REPLACEMENT_PENDING.value} "
+                    f"(course {ride_id} : {ride.state.value})"
+                )
+            ride.pickup = place.model_copy(deep=True)
+            logger.info("ride=%s point de prise en charge déplacé (%s)", ride_id, reason or "sans raison")
+        return ride
+
     # ------------------------------------------------------------------ transitions
 
     async def transition(
