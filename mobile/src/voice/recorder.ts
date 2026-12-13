@@ -77,8 +77,8 @@ export function useVoiceRecorder(options: { onAutoStop?: () => void } = {}) {
     if (current.granted) return true;
     if (!current.canAskAgain) {
       announce(
-        'Le micro est refusé pour Rafik. Utilisez le bouton « Écrire ma demande », ' +
-          'ou autorisez le micro dans les réglages du téléphone.',
+        'Le micro est refusé pour Rafik. Autorisez le micro dans les réglages du téléphone : ' +
+          'Rafik se commande à la voix.',
         { interrupt: true },
       );
       return false;
@@ -90,10 +90,10 @@ export function useVoiceRecorder(options: { onAutoStop?: () => void } = {}) {
     await sleep(PERMISSION_EXPLAIN_MS);
     const answer = await requestRecordingPermissionsAsync();
     if (answer.granted) {
-      announce('Merci. Maintenez le bouton et parlez.', { interrupt: true });
+      announce('Merci. Maintenez l’écran et parlez.', { interrupt: true });
       return false; // l'appui en cours a servi à donner la permission : le prochain enregistre
     }
-    announce('Sans le micro, utilisez le bouton « Écrire ma demande ».', { interrupt: true });
+    announce('Sans le micro, Rafik ne peut pas vous entendre. Autorisez-le dans les réglages du téléphone.', { interrupt: true });
     return false;
   }, []);
 

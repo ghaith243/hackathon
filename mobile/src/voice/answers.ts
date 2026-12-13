@@ -11,6 +11,8 @@ import * as haptics from '@/a11y/haptics';
 import { minutesSpoken, priceSpoken } from '@/format';
 import type { RideProposal } from '@/protocol';
 import { useRideStore } from '@/store/rideStore';
+import { matchPhrase } from '@/voice/phrases';
+import { type Priority, sayText } from '@/voice/speaker';
 import { rideSocket } from '@/ws/client';
 
 export const ASSISTANCE_LABEL = 'Assistance activée';
@@ -32,6 +34,22 @@ export function spokenProposal(p: RideProposal): string {
   // « Assistance activée » doit précéder la question finale du serveur (« Confirmez-vous ? »), pas la suivre.
   const body = main.replace(/\s*Confirmez-vous\s*\?\s*$/i, '').replace(/[.\s]*$/, '');
   return `${body}. ${ASSISTANCE_LABEL}. Confirmez-vous ? ${PROPOSAL_QUESTION}`;
+}
+
+/**
+ * Lit une proposition. La phrase du serveur part SEULE au haut-parleur, pour qu'il retrouve son modèle et joue
+ * l'enregistrement darija ; l'ajout local (« Assistance activée », comment répondre) suit, en français.
+ * Le sous-titre garde le texte complet.
+ */
+export function speakProposal(p: RideProposal, flush = true): void {
+  useRideStore.getState().setCaption(spokenProposal(p), true);
+  const server = p.spoken_text?.trim();
+  if (server && matchPhrase(server)) {
+    sayText(server, { flush });
+    sayText(`${ASSISTANCE_LABEL}. ${PROPOSAL_QUESTION}`);
+  } else {
+    sayText(spokenProposal(p), { flush });
+  }
 }
 
 /** Envoie le oui ou le non. Retourne false si la réponse n'est pas partie (déjà répondue, hors connexion). */
@@ -61,8 +79,12 @@ export function answerProposal(accepted: boolean): boolean {
   return true;
 }
 
-/** Dit une phrase locale et l'affiche en sous-titre. */
-export function say(text: string, interrupt = true): void {
+/**
+ * Dit une phrase locale et l'affiche en sous-titre.
+ * Par défaut elle remplace ce qui attend (réponse à un geste) ; `priority: 'info'` pour une distance ;
+ * `sensitive` (code sonore) : retenue en mode discret.
+ */
+export function say(text: string, interrupt = true, priority: Priority = 'normal', sensitive = false): void {
   useRideStore.getState().setCaption(text, false);
-  announce(text, { interrupt });
+  sayText(text, { flush: interrupt, priority, sensitive });
 }

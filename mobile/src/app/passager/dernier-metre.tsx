@@ -100,7 +100,8 @@ export default function LastMeterScreen() {
     const crossed = tracker.current.update(rawDistance);
     if (crossed === null) return;
     const reminder = crossed <= REMIND_CODE_AT_M ? ` Demandez le code : ${code}.` : '';
-    say(`${crossed} mètres.${reminder}`, false);
+    // Une distance dépassée n'est plus dite ; le rappel du code est retenu en mode discret.
+    say(`${crossed} mètres.${reminder}`, false, 'info', reminder !== '');
   }, [rawDistance, guiding, arrived, code]);
 
   // Arrivée du chauffeur, puis montée à bord.
@@ -110,7 +111,7 @@ export default function LastMeterScreen() {
     if (previous === rideState) return;
     if (rideState === 'driver_arrived') {
       haptics.confirmation();
-      say(`Votre chauffeur est là. Avant de monter, demandez le code. Le bon code est ${code}.`);
+      say(`Votre chauffeur est là. Avant de monter, demandez le code. Le bon code est ${code}.`, true, 'normal', true);
     } else if (rideState === 'picked_up' || rideState === 'in_progress') {
       haptics.confirmation();
       say('Vous êtes à bord. Bon trajet.');

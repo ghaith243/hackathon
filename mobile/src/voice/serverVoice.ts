@@ -9,17 +9,20 @@
  * - `guardian_question` → question lue avec ses choix, et comment répondre à la voix ;
  * - `device_cue`        → sonnerie forte (`ring` : le chauffeur cherche le passager à l'oreille) ou vibrations.
  *
- * Les enregistrements darija par `phrase_id` ne sont pas encore livrés : on lit `text` par la synthèse vocale,
- * comme le prévoit le contrat.
+ * Toute la parole passe par src/voice/speaker.ts : enregistrement darija du `phrase_id` (morceaux fixes) et
+ * synthèse des parties variables ; sinon `text` en français (contrat : « jamais de silence »).
+ * Priorités : question de sûreté = urgente ; distance = info ; le reste attend son tour.
+ * Sensible (retenu en mode discret) : tout ce qui contient le code sonore, et les questions de sûreté.
  */
 
 import { type AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 
-import { announce } from '@/a11y/announce';
 import * as haptics from '@/a11y/haptics';
 import type { AgentTrace, DeviceCue, GuardianQuestion, RideProposal, Spoken } from '@/protocol';
 import { useRideStore } from '@/store/rideStore';
-import { spokenProposal } from '@/voice/answers';
+import { speakProposal } from '@/voice/answers';
+import { matchPhrase } from '@/voice/phrases';
+import { type SayOptions, say, sayText } from '@/voice/speaker';
 
 const RING_SOUND = require('../../assets/sounds/ring.wav');
 const DEFAULT_RING_S = 10;
@@ -27,16 +30,28 @@ const DEFAULT_RING_S = 10;
 /** Le concierge envoie deux traces `say` : le texte seul (au passager), et « phrase_id : texte » (trace). */
 const TRACE_WITH_ID = /^[A-Za-z0-9_-]{1,64} : /;
 
-function speak(text: string, interrupt: boolean): void {
+/** Réponses génériques du concierge à faire taire juste après une commande de réglage traitée localement. */
+const GENERIC_REPLIES = new Set(['off_topic', 'reformulate']);
+const SUPPRESS_MS = 6000;
+let suppressUntil = 0;
+
+/** « Parle plus lentement » est aussi parti au concierge (route de C) : sa réponse « hors sujet » est tue. */
+export function suppressConciergeReply(): void {
+  suppressUntil = Date.now() + SUPPRESS_MS;
+}
+
+/** Sous-titre (et fin de l'attente d'une réponse), puis parole. */
+function speak(text: string, options: SayOptions, phraseId?: string, slots?: Record<string, string>): void {
   if (!text.trim()) return;
   useRideStore.getState().setCaption(text, true);
-  announce(text, { interrupt });
+  if (phraseId && say(phraseId, slots ?? {}, options)) return;
+  sayText(text, options);
 }
 
 export function onProposal(p: RideProposal): void {
   if (useRideStore.getState().answeredProposalIds.includes(p.proposal_id)) return; // renvoi après reconnexion
   haptics.attention();
-  speak(spokenProposal(p), true);
+  speakProposal(p);
 }
 
 export function onSpoken(m: Spoken): void {
@@ -49,12 +64,16 @@ export function onSpoken(m: Spoken): void {
       at: Date.now(),
     });
   }
-  speak(m.text, false);
+  speak(m.text, { sensitive: !!m.slots?.code }, m.phrase_id, m.slots);
 }
 
 export function onTrace(m: AgentTrace): void {
   if (m.agent !== 'concierge' || m.action !== 'say' || !m.result || TRACE_WITH_ID.test(m.result)) return;
-  speak(m.result, false);
+  if (Date.now() < suppressUntil) {
+    const generic = [...GENERIC_REPLIES].some((id) => sayTextIs(m.result ?? '', id));
+    if (generic) return;
+  }
+  speak(m.result, {});
 }
 
 /** Les réponses possibles, dites à voix haute : « Répondez : Ça va, ou : J'ai besoin d'aide. » */
@@ -66,7 +85,13 @@ export function questionSpeech(q: GuardianQuestion): string {
 
 export function onQuestion(q: GuardianQuestion): void {
   haptics.attention();
-  speak(questionSpeech(q), true);
+  const safety = q.question_id.startsWith('q-');
+  speak(questionSpeech(q), safety ? { priority: 'urgent', sensitive: true } : { flush: true });
+}
+
+/** Le texte est-il la phrase `phraseId` du catalogue ? */
+function sayTextIs(text: string, phraseId: string): boolean {
+  return matchPhrase(text)?.phraseId === phraseId;
 }
 
 let ringPlayer: AudioPlayer | null = null;

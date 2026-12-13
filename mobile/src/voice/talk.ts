@@ -23,7 +23,10 @@ import { useRideStore } from '@/store/rideStore';
 import { answerProposal, PROPOSAL_QUESTION, say } from '@/voice/answers';
 import { type RecordingResult, useVoiceRecorder } from '@/voice/recorder';
 import { startThinkingSound, stopThinkingSound } from '@/voice/thinkingSound';
+import { suppressConciergeReply } from '@/voice/serverVoice';
+import { pauseSpeaking, resumeSpeaking } from '@/voice/speaker';
 import { uploadVoice } from '@/voice/upload';
+import { applyCommand, classifyCommand } from '@/voice/voiceCommands';
 import { classifyYesNo } from '@/voice/yesNo';
 import { rideSocket } from '@/ws/client';
 
@@ -122,6 +125,22 @@ export function usePassengerTalk() {
     say(message + fallback);
   }, []);
 
+  /**
+   * Réglage de la voix demandé à la voix (« parle plus lentement », « mode discret ») : appliqué ici, par règle.
+   * Retourne true si c'en était un.
+   */
+  const handleCommand = useCallback(
+    (text: string): boolean => {
+      const command = classifyCommand(text);
+      if (!command) return false;
+      stopWaiting();
+      const reply = applyCommand(command);
+      if (reply) say(reply);
+      return true;
+    },
+    [stopWaiting],
+  );
+
   /** Le texte compris (voix transcrite ou saisie de secours) d'une réponse à une proposition. */
   const answerFromText = useCallback((text: string) => {
     const verdict = classifyYesNo(text);
@@ -158,6 +177,12 @@ export function usePassengerTalk() {
         return;
       }
       voiceFailures.current = 0;
+      // La route de C a déjà transmis le texte au concierge, qui répondra « je peux vous aider à commander une
+      // course » : on fait taire cette réponse-là, la commande de réglage est traitée ici.
+      if (handleCommand(result.text)) {
+        suppressConciergeReply();
+        return;
+      }
       // Une question ne reçoit qu'une réponse : la phrase suivante redevient une demande ordinaire.
       if (t.kind === 'question') useRideStore.getState().clearGuardianQuestion(t.id);
       if (t.kind === 'proposal') {
@@ -168,7 +193,7 @@ export function usePassengerTalk() {
       }
       // Sinon : la réponse de Rafik arrive sur la WebSocket et termine l'attente.
     },
-    [answerFromText, beginWaiting, stopWaiting, voiceFailed],
+    [answerFromText, beginWaiting, handleCommand, stopWaiting, voiceFailed],
   );
 
   const finishRef = useRef<() => void>(() => {});
@@ -187,6 +212,7 @@ export function usePassengerTalk() {
     if (phaseRef.current !== 'recording') return;
     setPhase('sending');
     const result = await recorder.stop();
+    resumeSpeaking();
     if (result.kind !== 'ok') {
       setPhase('idle');
       haptics.attention();
@@ -210,7 +236,9 @@ export function usePassengerTalk() {
       setPhase('idle');
       return;
     }
+    pauseSpeaking(); // Rafik se tait : le micro ne doit pas l'enregistrer
     if (!(await recorder.start())) {
+      resumeSpeaking();
       setPhase('idle');
       haptics.attention();
       say(RESULT_MESSAGES.error);
@@ -224,6 +252,7 @@ export function usePassengerTalk() {
   /** Saisie de secours (démo) : même aiguillage que la voix, sans transcription. */
   const sendText = useCallback(
     (text: string): boolean => {
+      if (handleCommand(text)) return true;
       const t = currentTarget();
       target.current = t;
       if (t.kind === 'proposal') {
@@ -246,11 +275,17 @@ export function usePassengerTalk() {
       beginWaiting();
       return true;
     },
-    [answerFromText, beginWaiting],
+    [answerFromText, beginWaiting, handleCommand],
   );
 
   // Écran quitté pendant un enregistrement : on abandonne sans rien envoyer.
-  useEffect(() => () => void recorder.cancel(), [recorder]);
+  useEffect(
+    () => () => {
+      void recorder.cancel();
+      resumeSpeaking();
+    },
+    [recorder],
+  );
 
   return useMemo(
     () => ({ phase, waiting, start, finish, sendText, stopWaiting }),

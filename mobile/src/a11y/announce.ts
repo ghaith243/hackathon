@@ -1,17 +1,14 @@
 /**
- * Faire dire un message à la passagère, par un seul canal :
- * - lecteur d'écran actif (TalkBack, VoiceOver) : AccessibilityInfo.announceForAccessibility ;
- * - sinon : synthèse vocale expo-speech, en français.
- * Jamais les deux : deux voix en même temps sont incompréhensibles.
+ * Faire dire un message à la passagère. Tout passe par le haut-parleur unique (src/voice/speaker.ts) : file
+ * d'attente, darija enregistrée, vitesse, mode discret, et lecteur d'écran (une seule voix à la fois).
  *
- * L'état du lecteur d'écran est lu au chargement du module puis suivi en continu (événement
- * `screenReaderChanged`) : on peut activer ou couper TalkBack pendant que l'app tourne.
+ * Ce module garde aussi l'état du lecteur d'écran (TalkBack, VoiceOver), lu au chargement puis suivi en continu :
+ * les écrans s'en servent pour choisir les gestes (maintenir, ou double-tap).
  */
 
-import * as Speech from 'expo-speech';
 import { AccessibilityInfo, Platform } from 'react-native';
 
-const SPEECH_LANGUAGE = 'fr-FR';
+import { sayText, silence } from '@/voice/speaker';
 
 let screenReaderOn = false;
 
@@ -39,17 +36,17 @@ export function isScreenReaderOn(): boolean {
   return screenReaderOn;
 }
 
+/**
+ * Dit une phrase par le haut-parleur unique de l'app (src/voice/speaker.ts) : file d'attente, darija enregistrée
+ * si la phrase vient du catalogue, vitesse réglée, lecteur d'écran respecté.
+ * `interrupt` : la phrase remplace ce qui attend (réponse immédiate à un geste) ; l'urgent n'est jamais coupé.
+ */
 export function announce(message: string, options: AnnounceOptions = {}): void {
   if (!message) return;
-  if (screenReaderOn) {
-    AccessibilityInfo.announceForAccessibility(message);
-    return;
-  }
-  if (options.interrupt) Speech.stop().catch(() => {});
-  Speech.speak(message, { language: SPEECH_LANGUAGE });
+  sayText(message, { flush: options.interrupt });
 }
 
-/** Coupe la synthèse vocale en cours (ex. quand la passagère commence à parler). */
+/** Coupe la parole en cours et vide la file (ex. quand la passagère commence à parler). */
 export function stopSpeaking(): void {
-  Speech.stop().catch(() => {});
+  silence();
 }

@@ -21,7 +21,7 @@ import { VoiceSurface } from '@/components/VoiceSurface';
 import { minutesSpoken, priceDisplay, priceSpoken } from '@/format';
 import { useRideStore } from '@/store/rideStore';
 import { colors, fonts, fontSize, radius, spacing, surfaceRaised } from '@/theme';
-import { answerProposal, ASSISTANCE_LABEL, destinationOf, say, spokenProposal } from '@/voice/answers';
+import { answerProposal, ASSISTANCE_LABEL, destinationOf, say, speakProposal } from '@/voice/answers';
 
 export default function ConfirmationScreen() {
   const proposal = useRideStore((s) => s.proposal);
@@ -58,7 +58,7 @@ export default function ConfirmationScreen() {
     <VoiceSurface
       compact
       label={`Course vers ${destination}, ${priceSpoken(proposal.price_millimes)}. Répondez oui ou non.`}
-      onRepeat={() => say(spokenProposal(proposal))}
+      onRepeat={() => speakProposal(proposal)}
       onDoubleTap={() => answerProposal(true)}
       actions={[
         { name: 'yes', label: 'Oui, je commande', run: () => answerProposal(true) },

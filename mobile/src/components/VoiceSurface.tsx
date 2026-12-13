@@ -31,6 +31,7 @@ import { type MicMode, VoiceOrb } from '@/components/VoiceOrb';
 import { useRideStore } from '@/store/rideStore';
 import { colors, fonts, fontSize, MIN_TOUCH, radius, spacing } from '@/theme';
 import { say } from '@/voice/answers';
+import { playHeld } from '@/voice/speaker';
 import { usePassengerTalk } from '@/voice/talk';
 
 const HOLD_MS = 250;
@@ -78,6 +79,7 @@ export function VoiceSurface({ label, onDoubleTap, onRepeat, actions = [], child
 
   const repeat = () => {
     haptics.tap();
+    if (playHeld()) return; // mode discret : des messages attendent, la touche les fait écouter
     if (onRepeat) onRepeat();
     else if (caption) say(caption.text);
     else say('Maintenez l’écran et parlez.');
