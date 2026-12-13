@@ -167,7 +167,7 @@ def test_fake_default_response_is_used_when_script_is_empty() -> None:
 def test_factory_builds_fake_from_env() -> None:
     settings = LLMSettings.from_env({"LLM_PROVIDER": "fake"})
 
-    assert isinstance(build_llm(settings), FakeLLM)
+    assert isinstance(build_llm(settings).wrapped, FakeLLM)
 
 
 def test_factory_builds_gemini_from_env() -> None:
@@ -177,7 +177,7 @@ def test_factory_builds_gemini_from_env() -> None:
 
     llm = build_llm(settings)
 
-    assert isinstance(llm, GeminiLLM)
+    assert isinstance(llm.wrapped, GeminiLLM)
     assert llm.model == "un-modele"
     assert settings.timeout_s == 5
 
@@ -419,3 +419,42 @@ def test_gemini_rejects_an_empty_answer() -> None:
 
     with pytest.raises(LLMResponseError):
         asyncio.run(gemini_with(handler).chat([Message.user("avis ?")]))
+
+
+
+# --------------------------------------------------------------------------- #
+# Interrupteur de démonstration (« couper l'IA »)
+# --------------------------------------------------------------------------- #
+
+
+def test_cut_ai_fails_every_decision_like_a_real_outage() -> None:
+    from app.agents.llm.base import LLMUnavailableError
+    from app.agents.llm.switch import AISwitch, SwitchedLLM
+
+    switch = AISwitch()
+    llm = SwitchedLLM(FakeLLM(default=final_text("ok")), switch)
+
+    async def run() -> None:
+        assert (await llm.chat([Message.user("bonjour")])).text  # IA allumée : réponse normale
+        switch.set(False)
+        with pytest.raises(LLMUnavailableError):
+            await llm.chat([Message.user("bonjour")])
+        switch.set(True)
+        assert (await llm.chat([Message.user("bonjour")])).text
+
+    asyncio.run(run())
+
+
+def test_cut_ai_keeps_other_methods_of_the_real_client() -> None:
+    from app.agents.llm.switch import AISwitch, SwitchedLLM
+
+    class Client:
+        provider, model = "x", "y"
+
+        async def transcribe_audio(self, *args: object) -> str:
+            return "نحب نمشي"
+
+    switch = AISwitch()
+    switch.set(False)
+    llm = SwitchedLLM(Client(), switch)  # type: ignore[arg-type]
+    assert asyncio.run(llm.transcribe_audio(b"", "audio/wav", "")) == "نحب نمشي"  # l'oreille reste ouverte

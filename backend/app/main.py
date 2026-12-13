@@ -44,6 +44,7 @@ from .agents.llm.base import LLMClient
 from .agents.orchestrator import Worker
 from .agents.speech import SpeechService
 from .agents.speech_routes import speech_router
+from .agents.demo_room import demo_room_router
 from .core.envfile import load_env_file
 from .core.rooms import Connection, RoomManager
 from .core.store import Store
@@ -650,6 +651,9 @@ def create_app(
         @app.post("/demo/{ride_id}/{scenario}")
         async def demo_trigger(ride_id: Ident, scenario: DemoScenario) -> dict[str, str | bool]:
             return (await ctx.demos.trigger(ride_id, scenario)).as_dict()
+
+        # Salle de contrôle projetée (carte OSM, agents, escalade) et interrupteur « couper l'IA » (agents/demo_room.py).
+        app.include_router(demo_room_router(lambda: ctx.safety))
 
     return app
 

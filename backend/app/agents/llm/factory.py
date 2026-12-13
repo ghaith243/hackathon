@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, m
 from .base import LLMClient
 from .fake import FakeLLM, final_text
 from .gemini import GeminiLLM
+from .switch import SwitchedLLM
 
 ProviderName = Literal["fake", "gemini"]
 
@@ -93,4 +94,5 @@ _REGISTRY: dict[str, Callable[[LLMSettings], LLMClient]] = {
 
 
 def build_llm(settings: LLMSettings) -> LLMClient:
-    return _REGISTRY[settings.provider](settings)
+    """Le client du fournisseur, enveloppé par l'interrupteur de démonstration (switch.py : « couper l'IA »)."""
+    return SwitchedLLM(_REGISTRY[settings.provider](settings))

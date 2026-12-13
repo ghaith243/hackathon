@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rafik — salle de contrôle de la démo</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #111c33; --line: #24324f; --text: #e2e8f0; --muted: #94a3b8;
+    --blue: #3b82f6; --red: #ef4444; --green: #22c55e; --amber: #f59e0b; --violet: #a78bfa; --cyan: #22d3ee;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.4 system-ui, "Segoe UI", sans-serif; background: var(--bg); color: var(--text);
+         height: 100vh; display: grid; grid-template-rows: auto auto 1fr auto; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; }
+  header .grow { flex: 1; }
+  .badge { padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 13px; border: 1px solid var(--line); }
+  .ok { background: #14532d; color: #bbf7d0; } .ko { background: #7f1d1d; color: #fecaca; } .wait { background: #1e293b; color: var(--muted); }
+  input { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 150px; }
+
+  #chain { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  .link { background: var(--panel); border: 2px solid var(--line); border-radius: 10px; padding: 8px 12px; transition: all .3s; }
+  .link .lvl { font-size: 12px; color: var(--muted); } .link .who { font-size: 17px; font-weight: 700; }
+  .link .clock { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; }
+  .link.on { border-color: var(--red); box-shadow: 0 0 18px rgba(239,68,68,.45); }
+  .link.on .clock { color: #fecaca; }
+  .link.closed { border-color: var(--green); }
+
+  main { display: grid; grid-template-columns: 3fr 2fr; min-height: 0; }
+  #map { height: 100%; min-height: 300px; }
+  #side { display: grid; grid-template-rows: auto 1fr; min-height: 0; border-left: 1px solid var(--line); }
+  #now { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  #now .state { font-size: 20px; font-weight: 700; }
+  #now .said { color: var(--muted); margin-top: 4px; min-height: 1.4em; }
+  #log { overflow-y: auto; padding: 6px 10px; margin: 0; list-style: none; }
+  #log li { border-left: 4px solid var(--line); padding: 5px 9px; margin: 5px 0; background: var(--panel); border-radius: 0 6px 6px 0; }
+  #log .head { display: flex; gap: 8px; align-items: baseline; }
+  #log .agent { font-weight: 700; } #log .t { color: var(--muted); font-size: 12px; margin-left: auto; }
+  #log .body { color: #cbd5e1; font-size: 14px; word-break: break-word; }
+  #log .model { color: var(--muted); font-size: 12px; }
+
+  footer { display: flex; flex-wrap: wrap; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--line); }
+  button { font: inherit; font-weight: 700; min-height: 48px; padding: 0 18px; border-radius: 10px; border: 0; cursor: pointer;
+           color: #fff; background: #334155; }
+  button:focus-visible { outline: 3px solid #fde047; }
+  .b-approach { background: #15803d; } .b-dev { background: #b91c1c; } .b-break { background: #b45309; }
+  .b-shock { background: #7e22ce; } .b-reset { background: #475569; } .b-ai { background: #0e7490; } .b-ai.off { background: #991b1b; }
+  .legend { display: flex; gap: 14px; align-items: center; color: var(--muted); font-size: 13px; margin-left: auto; }
+  .sw { display: inline-block; width: 22px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+  .car { font-size: 26px; line-height: 26px; text-align: center; filter: drop-shadow(0 0 4px #000); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Rafik — salle de contrôle</h1>
+  <label>Course <input id="ride" value="course-demo-1" aria-label="Identifiant de la course"></label>
+  <span id="conn" class="badge wait" role="status">Connexion…</span>
+  <span class="grow"></span>
+  <span id="ai" class="badge wait" role="status">IA : ?</span>
+  <span id="mode" class="badge wait" role="status">Sûreté : ?</span>
+</header>
+
+<section id="chain" aria-label="Chaîne d'escalade">
+  <div class="link" id="N1"><div class="lvl">N1 · question vocale</div><div class="who">Passager</div><div class="clock">—</div></div>
+  <div class="link" id="N2"><div class="lvl">N2 · appel audio</div><div class="who">Chauffeur</div><div class="clock">—</div></div>
+  <div class="link" id="N3"><div class="lvl">N3 · alerte + position</div><div class="who">Proche</div><div class="clock">—</div></div>
+  <div class="link" id="N4"><div class="lvl">N4 · incident ouvert</div><div class="who">Opérateur humain</div><div class="clock">—</div></div>
+</section>
+
+<main>
+  <div id="map" role="img" aria-label="Carte OpenStreetMap du trajet en direct"></div>
+  <section id="side">
+    <div id="now">
+      <div class="state" id="state">Course : en attente</div>
+      <div class="said" id="said" aria-live="polite"></div>
+    </div>
+    <ol id="log" aria-live="polite" aria-label="Décisions des agents"></ol>
+  </section>
+</main>
+
+<footer>
+  <button class="b-approach" data-scenario="approach">① Approche (dernier mètre)</button>
+  <button class="b-ai" data-declare="detour">② Chauffeur : « je fais un détour »</button>
+  <button class="b-dev" data-scenario="deviation">③ Détour non annoncé</button>
+  <button class="b-break" data-scenario="breakdown">Panne</button>
+  <button class="b-shock" data-scenario="shock">Choc</button>
+  <button class="b-reset" data-scenario="reset">Remise à zéro</button>
+  <button class="b-ai" id="aiBtn">Couper l'IA</button>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--blue)"></i>itinéraire prévu</span>
+    <span><i class="sw" style="background:var(--green)"></i>trace sur l'itinéraire</span>
+    <span><i class="sw" style="background:var(--red)"></i>hors itinéraire</span>
+  </div>
+</footer>
+
+<script>
+"use strict";
+const HTTP = location.origin;
+const WS_URL = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+const OFF_ROUTE_M = 120; // affichage seulement : la vraie détection est faite par le moniteur du serveur (A-06)
+
+const AGENTS = {
+  emergency_rule: ["Garde d'urgence (règle)", "#ef4444"],
+  orchestrator: ["Routeur", "#94a3b8"],
+  concierge: ["Concierge vocal", "#3b82f6"],
+  guardian: ["Gardien de trajet", "#a78bfa"],
+  last_meter: ["Dernier mètre", "#22c55e"],
+  trusted_copilot: ["Copilote du proche", "#f59e0b"],
+  supervisor: ["Superviseur de sûreté", "#f87171"],
+  ride: ["Cycle de la course", "#22d3ee"],
+  voice: ["Voix", "#e2e8f0"],
+};
+const STATES = {
+  requested: "Course demandée", driver_assigned: "Chauffeur attribué", driver_en_route: "Chauffeur en route",
+  driver_arrived: "Chauffeur arrivé", picked_up: "Passager à bord", in_progress: "Trajet en cours",
+  arrived: "Arrivé à destination", completed: "Course terminée", cancelled: "Course annulée",
+  replacement_pending: "Remplacement du véhicule", incident: "Incident",
+};
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const rideId = () => $("ride").value.trim() || "course-demo-1";
+
+// ------------------------------------------------------------------ carte
+const map = L.map("map", { zoomControl: true }).setView([36.8075, 10.186], 15);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: "&copy; contributeurs OpenStreetMap",
+}).addTo(map);
+let planned = [];
+let carMarker = null;
+let lastPoint = null;
+const trail = L.layerGroup().addTo(map);
+
+async function drawRoutes() {
+  const g = await (await fetch(HTTP + "/salle/routes")).json();
+  planned = g.planned;
+  L.polyline(g.planned, { color: "#3b82f6", weight: 7, opacity: .55 }).addTo(map).bindTooltip("Itinéraire prévu");
+  L.polyline(g.approach, { color: "#22c55e", weight: 3, opacity: .5, dashArray: "6 8" }).addTo(map).bindTooltip("Approche du chauffeur");
+  L.circleMarker(g.pickup, { radius: 9, color: "#fff", fillColor: "#22c55e", fillOpacity: 1 }).addTo(map).bindTooltip("Prise en charge", { permanent: true, direction: "left" });
+  L.circleMarker(g.destination, { radius: 9, color: "#fff", fillColor: "#3b82f6", fillOpacity: 1 }).addTo(map).bindTooltip("Destination", { permanent: true, direction: "right" });
+  for (const m of g.landmarks) L.circleMarker([m.lat, m.lon], { radius: 4, color: "#fbbf24", fillOpacity: .9 }).addTo(map).bindTooltip(m.name);
+  map.fitBounds(L.latLngBounds([...g.planned, ...g.deviated, ...g.approach]).pad(0.15));
+}
+
+function metres(a, b) {
+  const R = 6371000, toR = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * toR, dLon = (b[1] - a[1]) * toR;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * toR) * Math.cos(b[0] * toR) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function distanceToPlanned(p) {
+  if (!planned.length) return 0;
+  let best = Infinity;
+  for (let i = 0; i < planned.length - 1; i += 1) { // distance au segment, en plan local (suffisant à cette échelle)
+    const a = planned[i], b = planned[i + 1];
+    const kx = Math.cos(p[0] * Math.PI / 180);
+    const ax = a[1] * kx, ay = a[0], bx = b[1] * kx, by = b[0], px = p[1] * kx, py = p[0];
+    const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy || 1e-12;
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len));
+    best = Math.min(best, metres(p, [ay + t * dy, (ax + t * dx) / kx]));
+  }
+  return best;
+}
+function moveCar(lat, lon) {
+  const p = [lat, lon];
+  if (lastPoint && metres(lastPoint, p) < 400) {
+    const off = distanceToPlanned(p) > OFF_ROUTE_M;
+    L.polyline([lastPoint, p], { color: off ? "#ef4444" : "#22c55e", weight: 5 }).addTo(trail);
+  }
+  lastPoint = p;
+  if (!carMarker) {
+    carMarker = L.marker(p, { icon: L.divIcon({ className: "car", html: "🚕", iconSize: [28, 28] }), zIndexOffset: 1000 }).addTo(map);
+  } else carMarker.setLatLng(p);
+}
+
+// ------------------------------------------------------------------ chaîne d'escalade
+const lit = {}; // niveau → horodatage d'allumage
+function light(level, on = true, closed = false) {
+  const el = $(level);
+  if (!el) return;
+  if (on && !lit[level]) lit[level] = Date.now();
+  if (!on) delete lit[level];
+  el.classList.toggle("on", on && !closed);
+  el.classList.toggle("closed", closed);
+}
+function resetChain() { for (const l of ["N1", "N2", "N3", "N4"]) { light(l, false); $(l).querySelector(".clock").textContent = "—"; } }
+setInterval(() => {
+  for (const [level, t] of Object.entries(lit)) $(level).querySelector(".clock").textContent = `prévenu il y a ${Math.round((Date.now() - t) / 1000)} s`;
+}, 500);
+
+// ------------------------------------------------------------------ journal
+function log(agentKey, title, body = "", extra = "") {
+  const [name, color] = AGENTS[agentKey] || [agentKey, "#94a3b8"];
+  const li = document.createElement("li");
+  li.style.borderLeftColor = color;
+  const time = new Date().toLocaleTimeString("fr-FR");
+  li.innerHTML = `<div class="head"><span class="agent" style="color:${color}">${esc(name)}</span><span>${esc(title)}</span><span class="t">${time}</span></div>`
+    + (body ? `<div class="body">${esc(body)}</div>` : "") + (extra ? `<div class="model">${esc(extra)}</div>` : "");
+  $("log").prepend(li);
+  while ($("log").children.length > 200) $("log").lastChild.remove();
+}
+const seen = new Set(); // le même message peut arriver par les deux connexions (chauffeur et proche)
+function once(msg) {
+  const key = JSON.stringify(msg);
+  if (seen.has(key)) return false;
+  seen.add(key);
+  if (seen.size > 2000) seen.clear();
+  return true;
+}
+
+function onMessage(msg) {
+  switch (msg.type) {
+    case "vehicle_position": moveCar(msg.lat, msg.lon); return;
+    case "joined": return;
+  }
+  if (!once(msg)) return;
+  switch (msg.type) {
+    case "agent_trace": {
+      const what = [msg.tool && `outil ${msg.tool}`, msg.rule && `règle ${msg.rule}`].filter(Boolean).join(" · ");
+      const extra = [msg.model && `modèle : ${msg.model}`, msg.confirmation && msg.confirmation !== "not_applicable" && `confirmation : ${msg.confirmation}`].filter(Boolean).join(" · ");
+      log(msg.agent, msg.action + (what ? ` — ${what}` : ""), msg.result || (msg.args ? JSON.stringify(msg.args) : ""), extra);
+      return;
+    }
+    case "ride_state":
+      $("state").textContent = "Course : " + (STATES[msg.state] || msg.state);
+      log("ride", STATES[msg.state] || msg.state, msg.reason ? `raison : ${msg.reason}` : "");
+      if (msg.state === "requested") { trail.clearLayers(); lastPoint = null; resetChain(); }
+      return;
+    case "ride_proposal":
+      log("concierge", "Proposition de course (attend le « oui »)", msg.spoken_text || `${msg.dropoff?.label ?? ""} — ${msg.price_millimes / 1000} DT`);
+      return;
+    case "user_request":
+      log("voice", `Demande (${msg.sender_role || "?"})`, msg.text || "");
+      return;
+    case "spoken":
+      $("said").textContent = "« " + msg.text + " »";
+      log(String(msg.phrase_id || "").startsWith("guardian") ? "guardian" : "last_meter", "Phrase dite", msg.text);
+      return;
+    case "last_meter_guidance":
+      log("last_meter", `Guidage : ${Math.round(msg.distance_m)} m`, [msg.landmark, msg.sound_code && `code « ${msg.sound_code} »`].filter(Boolean).join(" · "));
+      return;
+    case "escalation_update":
+      light(msg.level, true, msg.status === "closed");
+      setMode(msg.mode);
+      log("supervisor", `Escalade ${msg.level} ${msg.status === "closed" ? "close" : "ouverte"}`, msg.reason, `mode : ${msg.mode === "degraded" ? "dégradé (sans IA)" : "normal"}`);
+      return;
+    case "trusted_alert":
+      light("N3");
+      log("trusted_copilot", `Alerte au proche (${msg.level})`, msg.text);
+      return;
+    case "driver_declaration":
+      log("ride", `Le chauffeur déclare : ${({ detour: "un détour", traffic: "un bouchon", breakdown: "une panne", accident: "un accident" })[msg.kind] || msg.kind}`, msg.details || "");
+      return;
+    case "impact_hint":
+      log("emergency_rule", "Indice de choc reçu", msg.peak_g ? `${msg.peak_g} g` : "");
+      return;
+    case "error":
+      log("orchestrator", `Erreur ${msg.code || ""}`, msg.message || "");
+      return;
+  }
+}
+
+// ------------------------------------------------------------------ connexions d'observation
+// Deux observateurs ordinaires : « chauffeur » et « proche ». La salle ne voit que ce que ces rôles reçoivent vraiment.
+const sockets = [];
+function connectAll() {
+  for (const s of sockets.splice(0)) s.close();
+  let open = 0;
+  for (const role of ["driver", "trusted_contact"]) {
+    const ws = new WebSocket(WS_URL);
+    sockets.push(ws);
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "join", protocol_version: 1, course_id: rideId(), role, user_id: `salle-${role}`, display_name: "Salle de contrôle" }));
+      open += 1; setConn(open === 2);
+    };
+    ws.onmessage = (e) => { try { onMessage(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+    ws.onclose = () => { open = Math.max(0, open - 1); setConn(false); if (sockets.includes(ws)) setTimeout(connectAll, 2000); };
+  }
+}
+function setConn(ok) { $("conn").className = "badge " + (ok ? "ok" : "ko"); $("conn").textContent = ok ? "En direct" : "Déconnecté"; }
+function setMode(mode) {
+  const degraded = mode === "degraded";
+  $("mode").className = "badge " + (degraded ? "ko" : "ok");
+  $("mode").textContent = degraded ? "Sûreté : mode dégradé (minuteries seules)" : "Sûreté : avis du gardien reçu";
+}
+function setAI(on) {
+  $("ai").className = "badge " + (on ? "ok" : "ko");
+  $("ai").textContent = on ? "IA : allumée" : "IA : COUPÉE";
+  $("aiBtn").textContent = on ? "Couper l'IA" : "Rallumer l'IA";
+  $("aiBtn").classList.toggle("off", !on);
+}
+
+// État lu toutes les 2 s : niveau d'alerte (N1 = le passager est interrogé) et incident opérateur (N4).
+async function poll() {
+  try {
+    const st = await (await fetch(`${HTTP}/salle/etat/${encodeURIComponent(rideId())}`)).json();
+    setAI(st.ai_on);
+    if (st.level !== "none" && st.level !== "info") { light("N1"); setMode(st.mode); }
+    const incidents = await (await fetch(`${HTTP}/operator/incidents?open_only=true`)).json();
+    if (incidents.some((i) => i.ride_id === rideId())) light("N4");
+  } catch (err) { console.error(err); }
+}
+setInterval(poll, 2000);
+
+// ------------------------------------------------------------------ boutons
+for (const b of document.querySelectorAll("button[data-scenario]")) {
+  b.addEventListener("click", async () => {
+    const scenario = b.dataset.scenario;
+    if (scenario === "reset") { trail.clearLayers(); lastPoint = null; resetChain(); $("log").innerHTML = ""; seen.clear(); }
+    const r = await fetch(`${HTTP}/demo/${encodeURIComponent(rideId())}/${scenario}`, { method: "POST" });
+    const body = await r.json().catch(() => ({}));
+    log("orchestrator", `Démo : ${b.textContent}`, r.ok ? JSON.stringify(body) : `refusé (${r.status})`);
+  });
+}
+// Déclaration du chauffeur, envoyée par la connexion « chauffeur » de la salle (même message que le bouton du téléphone).
+for (const b of document.querySelectorAll("button[data-declare]")) {
+  b.addEventListener("click", () => {
+    const driver = sockets[0];
+    if (!driver || driver.readyState !== WebSocket.OPEN) { log("orchestrator", "Salle non connectée", ""); return; }
+    driver.send(JSON.stringify({ type: "driver_declaration", kind: b.dataset.declare, details: "route barrée, je passe par une autre rue" }));
+  });
+}
+$("aiBtn").addEventListener("click", async () => {
+  const on = $("aiBtn").classList.contains("off");
+  const r = await fetch(HTTP + "/salle/ia", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
+  const st = await r.json();
+  setAI(st.on);
+  log("orchestrator", st.on ? "IA rallumée" : "IA COUPÉE : tout appel LLM échoue comme une vraie panne", "");
+});
+$("ride").addEventListener("change", () => { resetChain(); $("log").innerHTML = ""; seen.clear(); trail.clearLayers(); lastPoint = null; connectAll(); });
+
+drawRoutes().catch((e) => log("orchestrator", "Trajets illisibles", String(e)));
+connectAll();
+poll();
+</script>
+</body>
+</html>
