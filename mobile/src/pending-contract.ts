@@ -50,6 +50,16 @@ export function parsePendingMessage(raw: string): PendingServerMessage | null {
   return null;
 }
 
+/**
+ * `distress` (passager → serveur) : DANS shared/protocol.md et dans backend/app/protocol.py, mais pas encore
+ * dans mobile/src/protocol.ts (fichier de A). Même forme que le contrat : `lat` et `lon` ensemble ou pas du tout.
+ * À déplacer dans protocol.ts quand A l'y ajoute.
+ */
+export type DistressMessage = { type: 'distress' } | { type: 'distress'; lat: number; lon: number };
+
+/** Messages client du contrat absents de protocol.ts. */
+export type PendingClientMessage = DistressMessage;
+
 // ---------------------------------------------------------------------------
 // Repli de démo, tant que `last_meter` n'existe pas côté serveur.
 // Tout est marqué « (démo) » à l'écran, comme la flotte fictive de A (backend/app/core/dispatch.py).

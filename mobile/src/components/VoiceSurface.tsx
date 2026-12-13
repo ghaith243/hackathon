@@ -5,7 +5,9 @@
  * - maintenir n'importe où (≥ 0,25 s) : Rafik écoute ; relâcher : la phrase part ;
  * - une touche : Rafik répète sa dernière phrase ;
  * - deux touches : geste de secours de l'écran (ex. « oui » à une proposition si la voix ne marche pas) ;
- * - trois touches : saisie au clavier, CACHÉE, pour la démo seulement.
+ * - trois touches : saisie au clavier, CACHÉE, pour la démo seulement ;
+ * - un écran peut prendre certaines séries pour lui (`onTaps`) : au trajet, trois touches = détresse, et la saisie
+ *   passe à quatre touches.
  * Avec TalkBack / VoiceOver (maintenir est difficile) : la surface est UN seul élément.
  * - double-tap : parler, puis double-tap : envoyer ;
  * - « Magic Tap » d'iOS (double-tap à deux doigts) : pareil ;
@@ -14,7 +16,7 @@
  * Ce composant ne décide rien : il transmet les gestes au moteur de parole (src/voice/talk.ts) et à l'écran.
  */
 
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import {
   type AccessibilityActionEvent,
   Pressable,
@@ -25,6 +27,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { announce, isScreenReaderOn, stopSpeaking } from '@/a11y/announce';
+import { useTapCounter } from '@/a11y/gestures';
 import * as haptics from '@/a11y/haptics';
 import { AppText } from '@/components/ui/AppText';
 import { type MicMode, VoiceOrb } from '@/components/VoiceOrb';
@@ -35,7 +38,7 @@ import { playHeld } from '@/voice/speaker';
 import { usePassengerTalk } from '@/voice/talk';
 
 const HOLD_MS = 250;
-const MULTI_TAP_MS = 380;
+const DEFAULT_HELP = 'Maintenir : parler · Toucher : répéter';
 
 export interface SurfaceAction {
   /** Identifiant de l'action du lecteur d'écran. */
@@ -58,24 +61,34 @@ type Props = {
   children?: ReactNode;
   /** Écran chargé d'informations (prix, radar, code) : orbe réduite, pour que les sous-titres restent visibles. */
   compact?: boolean;
+  /**
+   * Une série de touches (sans lecteur d'écran), AVANT le comportement par défaut : retourner true si l'écran
+   * l'a prise. Sinon : 1 = répéter, 2 = `onDoubleTap`, 3 et plus = saisie au clavier.
+   */
+  onTaps?: (count: number) => boolean;
+  /** Ligne d'aide sous le sous-titre (visible). Au trajet, elle ne dit PAS le code de détresse. */
+  help?: string;
+  /** Éléments affichés par-dessus la surface (gros boutons) : ils reçoivent leurs touches eux-mêmes. */
+  overlay?: ReactNode;
 };
 
-export function VoiceSurface({ label, onDoubleTap, onRepeat, actions = [], children, compact = false }: Props) {
+export function VoiceSurface({
+  label,
+  onDoubleTap,
+  onRepeat,
+  actions = [],
+  children,
+  compact = false,
+  onTaps,
+  help = DEFAULT_HELP,
+  overlay,
+}: Props) {
   const talk = usePassengerTalk();
   const caption = useRideStore((s) => s.caption);
   const [pressed, setPressed] = useState(false);
   const [writing, setWriting] = useState(false);
   const [draft, setDraft] = useState('');
   const holding = useRef(false);
-  const taps = useRef(0);
-  const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (tapTimer.current) clearTimeout(tapTimer.current);
-    },
-    [],
-  );
 
   const repeat = () => {
     haptics.tap();
@@ -90,9 +103,8 @@ export function VoiceSurface({ label, onDoubleTap, onRepeat, actions = [], child
     announce('Saisie au clavier ouverte.', { interrupt: true });
   };
 
-  const onTapsDone = () => {
-    const n = taps.current;
-    taps.current = 0;
+  const onTapsDone = (n: number) => {
+    if (onTaps?.(n)) return;
     if (n === 1) repeat();
     else if (n === 2) {
       if (onDoubleTap) onDoubleTap();
@@ -101,15 +113,14 @@ export function VoiceSurface({ label, onDoubleTap, onRepeat, actions = [], child
   };
 
   // --- Sans lecteur d'écran ---
-  const onPressIn = () => {
-    setPressed(true);
-    stopSpeaking(); // le passager prend la parole : Rafik se tait
-  };
+  const taps = useTapCounter(onTapsDone);
+  const onPressIn = () => setPressed(true);
   const onLongPress = () => {
     if (isScreenReaderOn()) return;
     holding.current = true;
-    if (tapTimer.current) clearTimeout(tapTimer.current);
-    taps.current = 0;
+    taps.reset();
+    // Le passager prend la parole : Rafik se tait. Pas avant : une touche (oui, détresse) ne coupe rien.
+    stopSpeaking();
     void talk.start();
   };
   const onPressOut = () => {
@@ -126,9 +137,7 @@ export function VoiceSurface({ label, onDoubleTap, onRepeat, actions = [], child
       return;
     }
     if (holding.current) return;
-    taps.current += 1;
-    if (tapTimer.current) clearTimeout(tapTimer.current);
-    tapTimer.current = setTimeout(onTapsDone, MULTI_TAP_MS);
+    taps.tap();
   };
 
   // --- Avec lecteur d'écran ---
@@ -194,10 +203,11 @@ export function VoiceSurface({ label, onDoubleTap, onRepeat, actions = [], child
             {recording ? '…' : (caption?.text ?? 'Maintenez l’écran et parlez.')}
           </AppText>
           <AppText variant="caption" style={styles.help}>
-            Maintenir : parler · Toucher : répéter
+            {help}
           </AppText>
         </View>
       </Pressable>
+      {overlay}
 
       {writing && (
         <View style={styles.writing}>

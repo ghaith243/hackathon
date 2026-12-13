@@ -69,6 +69,7 @@ export function answerProposal(accepted: boolean): boolean {
   }
   if (accepted) {
     store.setAcceptedPickup(proposal.pickup);
+    store.setAcceptedDropoff(proposal.dropoff);
     haptics.confirmation();
     say('C’est noté, je commande.'); // court : l'état de la course suit vite
   } else {

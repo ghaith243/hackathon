@@ -12,7 +12,7 @@
  * - Une touche : répéter les indications ; deux touches : appeler le chauffeur.
  */
 
-import { router } from 'expo-router';
+import { router, useIsFocused } from 'expo-router';
 import { useEffect, useMemo, useRef } from 'react';
 import { Linking, StyleSheet, View } from 'react-native';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
@@ -104,6 +104,13 @@ export default function LastMeterScreen() {
     say(`${crossed} mètres.${reminder}`, false, 'info', reminder !== '');
   }, [rawDistance, guiding, arrived, code]);
 
+  // À bord : cet écran laisse la place au trajet. Vérifié tant qu'il est au premier plan, pour rattraper un
+  // retour perdu quand les états défilent vite (remise à zéro de la démo).
+  const focused = useIsFocused();
+  useEffect(() => {
+    if ((rideState === 'picked_up' || rideState === 'in_progress') && focused && router.canGoBack()) router.back();
+  }, [rideState, focused]);
+
   // Arrivée du chauffeur, puis montée à bord.
   useEffect(() => {
     const previous = lastState.current;
@@ -114,8 +121,7 @@ export default function LastMeterScreen() {
       say(`Votre chauffeur est là. Avant de monter, demandez le code. Le bon code est ${code}.`, true, 'normal', true);
     } else if (rideState === 'picked_up' || rideState === 'in_progress') {
       haptics.confirmation();
-      say('Vous êtes à bord. Bon trajet.');
-      if (router.canGoBack()) router.back();
+      say('Vous êtes à bord. Bon trajet.'); // le retour se fait juste au-dessus
     }
   }, [rideState, code]);
 

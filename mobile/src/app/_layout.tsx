@@ -46,6 +46,7 @@ export default function RootLayout() {
         <Stack.Screen name="passager/index" options={{ title: 'Passager' }} />
         <Stack.Screen name="passager/confirmation" options={{ title: 'Confirmation' }} />
         <Stack.Screen name="passager/dernier-metre" options={{ title: 'Votre chauffeur' }} />
+        <Stack.Screen name="passager/trajet" options={{ title: 'Trajet' }} />
         <Stack.Screen name="chauffeur/index" options={{ title: 'Chauffeur' }} />
         <Stack.Screen name="proche/index" options={{ title: 'Proche' }} />
       </Stack>

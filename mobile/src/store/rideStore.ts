@@ -16,6 +16,7 @@ import type {
   AgentTrace,
   ErrorMessage,
   GuardianQuestion,
+  Place,
   RideProposal,
   RideState,
   RideStateChanged,
@@ -73,10 +74,14 @@ export interface RideStore {
   /** Propositions auxquelles le passager a déjà répondu : un renvoi après reconnexion ne les rouvre pas. */
   answeredProposalIds: string[];
   guardianQuestion: PendingGuardianQuestion | null;
+  /** Question du gardien entièrement lue : les touches « oui / non » comptent à partir de là. */
+  guardianQuestionReadId: string | null;
   /** Dernier message du dernier mètre (contrat en attente, src/pending-contract.ts). */
   lastMeter: LastMeter | null;
   /** Point de prise en charge de la course acceptée (repli pour calculer la distance localement). */
   acceptedPickup: LatLon | null;
+  /** Destination de la course acceptée (écran de trajet). */
+  acceptedDropoff: Place | null;
   /** Guidage du dernier mètre envoyé par l'agent de B (`spoken` lm_passenger_…) : code et repère du serveur. */
   lastMeterGuide: LastMeterGuide | null;
   /** Dernière phrase dite par Rafik (sous-titres à l'écran, et fin de l'attente d'une réponse). */
@@ -97,6 +102,8 @@ export interface RideStore {
   applyGuardianQuestion: (message: GuardianQuestion) => void;
   /** Appelée quand le passager a répondu (ou que la question a expiré). */
   clearGuardianQuestion: (questionId: string) => void;
+  markGuardianQuestionRead: (questionId: string) => void;
+  setAcceptedDropoff: (place: Place | null) => void;
   clearProposal: (proposalId: string) => void;
   /** Le passager a dit oui ou non : la proposition est fermée et ne sera plus rouverte. */
   markProposalAnswered: (proposalId: string) => void;
@@ -118,8 +125,10 @@ const emptyRide = {
   proposal: null,
   answeredProposalIds: [] as string[],
   guardianQuestion: null,
+  guardianQuestionReadId: null as string | null,
   lastMeter: null as LastMeter | null,
   acceptedPickup: null as LatLon | null,
+  acceptedDropoff: null as Place | null,
   lastMeterGuide: null as LastMeterGuide | null,
   caption: null as Caption | null,
   alerts: [],
@@ -182,6 +191,8 @@ export const useRideStore = create<RideStore>()((set) => ({
   },
   clearGuardianQuestion: (questionId) =>
     set((s) => (s.guardianQuestion?.question_id === questionId ? { guardianQuestion: null } : s)),
+  markGuardianQuestionRead: (questionId) => set({ guardianQuestionReadId: questionId }),
+  setAcceptedDropoff: (acceptedDropoff) => set({ acceptedDropoff }),
   clearProposal: (proposalId) =>
     set((s) => (s.proposal?.proposal_id === proposalId ? { proposal: null } : s)),
   applyLastMeter: (lastMeter) => set({ lastMeter }),
