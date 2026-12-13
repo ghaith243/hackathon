@@ -13,10 +13,15 @@ import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from fastapi import FastAPI, WebSocket
+import os
+from collections.abc import Mapping
+
+from fastapi import FastAPI, Header, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
+from .agents.journal import DecisionJournal
+from .agents.orchestrator import Orchestrator
 from .core.events import (
     DistressReceivedEvent,
     DriverDeclaredEvent,
@@ -25,10 +30,36 @@ from .core.events import (
     PassengerAnsweredEvent,
     ShockSuspectedEvent,
 )
+from .core.escalation import Link
 from .core.ride import RideRegistry, UnknownRide
+from .assembly import (
+    ORCHESTRATED_MESSAGE_TYPES,
+    Orchestration,
+    SafetyAgents,
+    build_app_concierge,
+    build_orchestration,
+    build_safety_agents,
+)
+from .agents.llm.base import LLMClient
+from .agents.orchestrator import Worker
+from .core.envfile import load_env_file
 from .core.rooms import Connection, RoomManager
+from .core.store import Store
+from .core.sharing import ShareMode, ShareSettings as ShareState, SharingPolicy
 from .geo.approach import ApproachTracker
 from .geo.demo import DemoController, DemoOptions, DemoScenario
+from .geo.filtering import Verdict
+from .geo.live import LiveGeo
+from .geo.providers import get_provider
+from .geo.routing import RoutePlanner
+from .nlu.concierge import PassengerChannel, wire_concierge
+from .nlu.config import build_pipeline, build_stt, load_gateway
+from .nlu.routes import Dispatch, voice_router
+from .nlu.stt.base import SpeechToText
+from .platforms.simulator import SimulatorPlatform
+from .safety.config import SafetySettings, load_settings
+from .safety.guard import EmergencyGuard
+from .safety.operator import OperatorChannel
 from .safety.supervisor import SafetySupervisor
 from .protocol import (
     MAX_MESSAGE_BYTES,
@@ -38,6 +69,7 @@ from .protocol import (
     DemoTrigger,
     Distress,
     DriverDeclaration,
+    EscalationAck,
     ErrorCode,
     ErrorMessage,
     Ident,
@@ -46,17 +78,36 @@ from .protocol import (
     Joined,
     PassengerAnswer,
     Position,
+    RideConfirm,
     Role,
     RideState,
+    ShareSettings,
     UserRequest,
     dump,
     parse_client_message,
 )
 
+def _show_rafik_logs() -> None:
+    """Affiche les journaux `rafik.*` (INFO et plus) dans la console du serveur.
+
+    Sans cela, uvicorn n'affiche que ses propres journaux : « persistance PostgreSQL active » ou « 1 course restaurée »
+    resteraient invisibles et on croirait la base non lue. N'ajoute un affichage qu'une fois, et seulement si
+    personne n'en a configuré un (les tests et un `logging.basicConfig` externe restent maîtres). Jamais de
+    mot de passe dans ces messages (cf. core/pg_store.py)."""
+    base = logging.getLogger("rafik")
+    if base.handlers or logging.getLogger().handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s:     [%(name)s] %(message)s"))
+    base.addHandler(handler)
+    base.setLevel(logging.INFO)
+
+
+_show_rafik_logs()
 logger = logging.getLogger("rafik.ws")
 
 # Au-dessus de cette accélération, un `impact_hint` devient un événement `ShockSuspectedEvent`.
-# VALEUR PROVISOIRE, non tirée d'une source : à valider avec la règle d'urgence (A, safety/).
+# VALEUR PROVISOIRE, non tirée d'une source : valeur de repli si `config/safety.json` est absent (cf. safety/config.py).
 DEFAULT_SHOCK_THRESHOLD_G = 3.0
 
 JOIN_TIMEOUT_S = 10  # délai pour envoyer `join` avant fermeture de la connexion
@@ -119,6 +170,14 @@ class AppContext:
     demos: DemoController | None = None  # None : démo désactivée
     safety: SafetySupervisor | None = None  # None : superviseur de sûreté non démarré (tests)
     approach: ApproachTracker | None = None  # positions du chauffeur -> driver_approaching
+    guard: EmergencyGuard | None = None  # garde d'urgence (mots-clés), appliquée avant tout relais
+    sharing: SharingPolicy | None = None  # ce que le proche a le droit de recevoir
+    operator: OperatorChannel | None = None  # file d'incidents de l'opérateur humain (N4)
+    live_geo: LiveGeo | None = None  # positions d'un vrai téléphone de chauffeur : filtre GPS puis moniteur d'écart
+    platform: SimulatorPlatform | None = None  # toute commande de course passe par une plateforme (A-13)
+    orchestrator: Orchestrator | None = None  # UN seul orchestrateur : concierge seul, ou tous les agents (agents=True)
+    orchestration: Orchestration | None = None  # le détail quand tous les agents sont branchés (None : concierge seul)
+    passenger_channel: PassengerChannel | None = None
 
 
 def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: float) -> list[Event]:
@@ -136,12 +195,12 @@ def events_for_message(ride_id: str, msg: AnyClientMessage, shock_threshold_g: f
     return []
 
 
-async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessage, *, relay: bool = True) -> None:
     """Ce qui se passe quand un message valide (et autorisé) arrive.
 
     1. `demo_trigger` : commande, traitée à part et jamais relayée ;
     2. sinon : événements éventuels publiés sur le bus, puis relais aux autres clients de la salle.
-    L'orchestrateur et les agents viendront s'y brancher ; `rooms.send_to_role` servira par exemple à écrire au proche seul.
+    Les demandes de course sont également transmises au concierge après la garde d'urgence.
     """
     msg.sender_role = conn.role  # on ne fait jamais confiance au client pour dire qui il est
     _close_answered_question(ctx, conn, msg)
@@ -151,17 +210,68 @@ async def handle_message(ctx: AppContext, conn: Connection, msg: AnyClientMessag
     if isinstance(msg, Distress):
         await _handle_distress(ctx, conn, msg)
         return  # JAMAIS relayée : le chauffeur ne doit pas apprendre qu'une alerte silencieuse a été lancée
-    if isinstance(msg, Position) and conn.role == Role.DRIVER and ctx.approach is not None:
-        try:
-            await ctx.approach.ingest(conn.ride_id, msg.lat, msg.lon, msg.ts)
-        except Exception:  # noqa: BLE001 — le relais de la position ne dépend pas du service d'approche
-            logger.exception("service d'approche en échec (ride=%s)", conn.ride_id)
+    if isinstance(msg, ShareSettings):
+        _handle_share_settings(ctx, conn, msg)
+        return  # le réglage ne concerne que le serveur
+    if isinstance(msg, EscalationAck):
+        await _handle_escalation_ack(ctx, conn, msg)
+        return
+    if ctx.guard is not None and await _handle_help_keyword(ctx, conn, msg):
+        return  # un appel à l'aide dit à voix haute ou écrit est traité comme une détresse silencieuse : jamais relayé
+    await _route_to_agents(ctx, conn, msg)
+    if isinstance(msg, Position) and conn.role == Role.DRIVER and not await _ingest_driver_position(ctx, conn, msg):
+        return  # position rejetée par le filtre GPS : ni relayée ni utilisée (A-12)
     for event in events_for_message(conn.ride_id, msg, ctx.shock_threshold_g):
         try:
             await ctx.bus.publish(event)
         except Exception:  # noqa: BLE001 — le relais à la salle ne dépend pas du bus
             logger.exception("publication de %s en échec (ride=%s)", event.type, conn.ride_id)
-    await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
+    if relay:
+        await _relay(ctx, conn, msg)
+
+
+def _relay_roles(conn: Connection, msg: AnyClientMessage) -> frozenset[Role] | None:
+    """Qui peut recevoir la copie d'un message client. None = toute la salle (comportement d'origine).
+
+    - Texte libre du PROCHE : il s'adresse au copilote, jamais relayé (ni au passager, ni au chauffeur).
+    - Réponse du PASSAGER à une question (bouton ou voix avec `reply_to`) : jamais au chauffeur. Si le danger vient
+      de lui, il ne doit pas apprendre que le passager a demandé de l'aide. Le proche la reçoit (filtre de partage).
+    """
+    if conn.role == Role.TRUSTED_CONTACT and isinstance(msg, UserRequest):
+        return frozenset()
+    if conn.role == Role.PASSENGER and (
+        isinstance(msg, PassengerAnswer) or (isinstance(msg, UserRequest) and msg.reply_to is not None)
+    ):
+        return frozenset({Role.TRUSTED_CONTACT})
+    return None
+
+
+async def _relay(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+    roles = _relay_roles(conn, msg)
+    if roles is None:
+        await ctx.rooms.broadcast(conn.ride_id, msg, exclude=conn)
+        return
+    for role in roles:
+        await ctx.rooms.send_to_role(conn.ride_id, role, msg, exclude=conn)
+
+
+async def _route_to_agents(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
+    """Donne à l'orchestrateur les messages qu'il sait router, avec le RÔLE DE LA CONNEXION (jamais celui déclaré).
+
+    Concierge seul (agents=False) : seuls les messages du PASSAGER lui sont transmis. Tous les agents (agents=True) :
+    chaque rôle, car le copilote du proche et le gardien lisent aussi les messages (table de routage de B).
+    L'agent tourne dans sa propre tâche : on n'attend rien ici, le WebSocket n'est jamais bloqué par un agent ou un LLM.
+    Un échec est journalisé et ne coupe ni le relais ni la connexion."""
+    if ctx.orchestrator is None:
+        return
+    if conn.role == Role.PASSENGER and isinstance(msg, Position) and ctx.passenger_channel is not None:
+        ctx.passenger_channel.update_position(conn.ride_id, msg)
+    if msg.type not in ORCHESTRATED_MESSAGE_TYPES or (ctx.orchestration is None and conn.role != Role.PASSENGER):
+        return
+    try:
+        await ctx.orchestrator.handle_message(conn.ride_id, conn.role.value, msg)
+    except Exception:  # noqa: BLE001
+        logger.exception("orchestrateur en échec (ride=%s, %s)", conn.ride_id, msg.type)
 
 
 def _close_answered_question(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> None:
@@ -211,6 +321,64 @@ async def _handle_distress(ctx: AppContext, conn: Connection, msg: Distress) -> 
         await ctx.bus.publish(DistressReceivedEvent(ride_id=conn.ride_id, lat=lat, lon=lon))
     except Exception:  # noqa: BLE001 — l'échec ne doit pas couper la connexion, mais il doit se voir
         logger.exception("publication de distress_received en échec (ride=%s)", conn.ride_id)
+
+
+def _handle_share_settings(ctx: AppContext, conn: Connection, msg: ShareSettings) -> None:
+    """Réglage de partage du passager (A-13). Inscrit au journal par `SharingPolicy`. Rien n'est renvoyé."""
+    if ctx.sharing is None:
+        return
+    ctx.sharing.set(conn.ride_id, ShareState(mode=ShareMode(msg.mode), share_position=msg.share_position), by=conn.role.value)
+
+
+async def _handle_escalation_ack(ctx: AppContext, conn: Connection, msg: EscalationAck) -> None:
+    """Accusé du chauffeur (N2) ou du proche (N3) : transmis au superviseur, jamais relayé."""
+    if ctx.safety is None:
+        return
+    link = Link.DRIVER if conn.role == Role.DRIVER else Link.TRUSTED_CONTACT
+    try:
+        await ctx.safety.acknowledge(conn.ride_id, link, false_alarm=msg.false_alarm)
+    except Exception:  # noqa: BLE001 — un accusé raté ne coupe pas la connexion
+        logger.exception("accusé d'escalade en échec (ride=%s)", conn.ride_id)
+
+
+async def _handle_help_keyword(ctx: AppContext, conn: Connection, msg: AnyClientMessage) -> bool:
+    """Mot-clé d'aide dans un texte du PASSAGER : détresse silencieuse sur le bus. Retourne True si le message est consommé."""
+    if conn.role != Role.PASSENGER or not isinstance(msg, (UserRequest, PassengerAnswer)):
+        return False
+    urgency = ctx.guard.check_message(conn.ride_id, conn.role, msg)  # type: ignore[union-attr]
+    if urgency is None or urgency.kind != "help_keyword":
+        return False
+    last = ctx.rooms.last_position(conn.ride_id)
+    logger.warning("appel à l'aide détecté ride=%s", conn.ride_id)  # jamais le texte
+    try:
+        await ctx.bus.publish(
+            DistressReceivedEvent(
+                ride_id=conn.ride_id, lat=None if last is None else last.lat, lon=None if last is None else last.lon
+            )
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("publication de distress_received en échec (ride=%s)", conn.ride_id)
+    return True
+
+
+async def _ingest_driver_position(ctx: AppContext, conn: Connection, msg: Position) -> bool:
+    """Position d'un vrai téléphone de chauffeur : filtre GPS, puis moniteur d'écart et approche.
+
+    Retourne True si la position doit être relayée à la salle (comme avant), False si le filtre l'écarte : un point
+    imprécis ou un saut isolé ne déclenche ni écart ni approche et n'est pas montré au passager (A-12).
+    Un échec ici ne coupe jamais le relais (on relaie alors comme avant)."""
+    try:
+        if ctx.live_geo is not None:
+            verdict = await ctx.live_geo.ingest(
+                conn.ride_id, msg.lat, msg.lon, msg.ts, speed_mps=msg.speed_mps, heading_deg=msg.heading_deg, accuracy_m=msg.accuracy_m
+            )
+            if verdict is not Verdict.ACCEPTED:
+                return False
+        if ctx.approach is not None:
+            await ctx.approach.ingest(conn.ride_id, msg.lat, msg.lon, msg.ts)
+    except Exception:  # noqa: BLE001
+        logger.exception("traitement de la position du chauffeur en échec (ride=%s)", conn.ride_id)
+    return True
 
 
 async def _handle_demo_trigger(ctx: AppContext, conn: Connection, msg: DemoTrigger) -> None:
@@ -294,45 +462,136 @@ async def serve_connection(ws: WebSocket, ctx: AppContext) -> None:
     finally:
         # Couvre déconnexion normale, coupure réseau et erreur imprévue : la salle reste saine.
         rooms.leave(conn)
+        if conn.role == Role.PASSENGER and ctx.passenger_channel is not None:
+            ctx.passenger_channel.drop_position_if_disconnected(conn.ride_id)
 
 
 def create_app(
     rooms: RoomManager | None = None,
     bus: EventBus | None = None,
     demo: DemoOptions | None = None,
-    shock_threshold_g: float = DEFAULT_SHOCK_THRESHOLD_G,
+    shock_threshold_g: float | None = None,
     safety: bool = True,
+    settings: SafetySettings | None = None,
+    store: Store | None = None,
+    agents: bool = False,
+    llm: LLMClient | None = None,
+    workers: Mapping[str, Worker] | None = None,
+    *,
+    voice_engine: SpeechToText | None = None,
+    dispatch_voice: Dispatch | None = None,
+    concierge_journal: DecisionJournal | None = None,
 ) -> FastAPI:
     """Fabrique : chaque test peut avoir son application, ses salles et son bus. `app` ci-dessous sert à uvicorn.
 
     `demo` : options des déclencheurs de démo (par défaut lues dans l'environnement : RAFIK_DEMO, RAFIK_DEMO_SPEED).
     `safety` : démarre le superviseur de sûreté (bus → matrice → question au passager, alerte au proche).
+    `settings` : réglages de sûreté (par défaut `config/safety.json`, cf. safety/config.py). `shock_threshold_g`,
+    s'il est donné, prime sur le fichier (les tests s'en servent).
+    `store` : persistance (PostgreSQL via `open_store()` pour l'application réelle). Par défaut AUCUNE : les tests et
+    les usages simples restent en mémoire et ne touchent jamais une base par accident.
+    `agents` : branche l'orchestrateur (routage des messages et des événements vers les agents de B). Désactivé par
+    défaut (les tests) ; l'application réelle l'active (RAFIK_AGENTS=0 pour le couper). `llm` et `workers` remplacent
+    le LLM de l'environnement et les coquilles d'agents (tests, vrais agents de B).
     """
+    settings = settings if settings is not None else load_settings()
+    if shock_threshold_g is None:
+        shock_threshold_g = settings.shock_threshold_g
     rooms = rooms if rooms is not None else RoomManager()
     # Une seule instance du bus, partagée par toute l'application (app.state.bus) : les services s'y
     # abonnent (orchestrateur, agents) et y publient. Le registre des courses y publie chaque changement d'état.
     bus = bus if bus is not None else EventBus()
-    rides = RideRegistry(rooms, publish=bus.publish)
+    rides = RideRegistry(rooms, publish=bus.publish, store=store)
+    rides.restore()  # courses d'avant un redémarrage (sans effet si aucun `Store`)
     ctx = AppContext(rooms=rooms, bus=bus, rides=rides, shock_threshold_g=shock_threshold_g)
-    ctx.approach = ApproachTracker(rides, bus.publish)
+    ctx.approach = ApproachTracker(rides, bus.publish, settings.approach)
+    ctx.guard = EmergencyGuard(settings.help_keywords, shock_threshold_g=shock_threshold_g)
+    # Partage : le filtre de sortie des salles s'applique à TOUT envoi, y compris les alertes du superviseur.
+    ctx.sharing = SharingPolicy(ShareState(mode=ShareMode(settings.default_share_mode)), store=store)
+    ctx.sharing.restore()  # le choix du passager (ex. « never ») survit à un redémarrage
+    rooms.set_outbound_filter(ctx.sharing.allows)
+    ctx.operator = OperatorChannel(store=store)
+    ctx.operator.purge_old(settings.incident_retention_days)
+    for incident in ctx.operator.restore():  # incident ouvert avant l'arrêt : reste ouvert, visible de l'opérateur
+        ctx.sharing.open_incident(incident.ride_id)  # et le proche, s'il y a droit, continue de recevoir
+    ctx.live_geo = LiveGeo(rides, bus.publish, filter_config=settings.gps_filter, monitor_config=settings.monitor)
+    ctx.platform = platform = SimulatorPlatform(rides, planner=RoutePlanner(get_provider()))
     demo = demo if demo is not None else DemoOptions.from_env()
     if demo.enabled:
-        ctx.demos = DemoController(rooms, rides, bus.publish, _make_injector(ctx), demo, approach=ctx.approach)
+        ctx.demos = DemoController(
+            rooms, rides, bus.publish, _make_injector(ctx), demo, approach=ctx.approach, monitor_config=settings.monitor
+        )
+    journal = concierge_journal if concierge_journal is not None else DecisionJournal()
+    safety_agents: SafetyAgents | None = None
+    if agents:
+        # Gardien et dernier mètre : construits ICI (pas dans le lifespan) pour qu'une configuration LLM incomplète
+        # fasse échouer le démarrage tout de suite, et pour que le superviseur puisse prendre le gardien comme conseiller.
+        safety_agents = build_safety_agents(
+            rooms=rooms, bus=bus, rides=rides, operator=ctx.operator, safety=lambda: ctx.safety, llm=llm, journal=journal
+        )
     if safety:
-        ctx.safety = SafetySupervisor(bus, rooms, rides)
+        ctx.safety = SafetySupervisor(
+            bus, rooms, rides, config=settings.supervisor, sharing=ctx.sharing, operator=ctx.operator
+        )
+        if safety_agents is not None:
+            ctx.safety.set_advisor(safety_agents.guardian)  # avis par règles, sans LLM : le superviseur n'attend pas
         ctx.safety.start()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        yield
-        if ctx.demos is not None:
-            await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
-        if ctx.safety is not None:
-            await ctx.safety.shutdown()
+        gateway = load_gateway(os.environ)
+        try:
+            _app.state.voice_engine = voice_engine if voice_engine is not None else build_stt(os.environ, gateway)
+            _app.state.darija = await asyncio.to_thread(build_pipeline, gateway)
+            ctx.passenger_channel = PassengerChannel(rooms)
+            if safety_agents is None:
+                # Concierge seul (défaut des tests) : le raccord de C, ses messages passager.
+                ctx.orchestrator = wire_concierge(
+                    _app.state.darija, ctx.passenger_channel, platform, rides, bus,
+                    help_keywords=frozenset(settings.help_keywords),
+                    journal=journal,
+                )
+            else:
+                ctx.orchestration = build_orchestration(
+                    rooms=rooms,
+                    bus=bus,
+                    agents=safety_agents,
+                    concierge=build_app_concierge(
+                        _app.state.darija, ctx.passenger_channel, platform, rides, bus, safety_agents
+                    ),
+                    help_keywords=settings.help_keywords,
+                    workers=workers,
+                )
+                ctx.orchestrator = ctx.orchestration.orchestrator
+            _app.state.orchestrator, _app.state.orchestration = ctx.orchestrator, ctx.orchestration
+            yield
+        finally:
+            if ctx.demos is not None:
+                await ctx.demos.shutdown()  # plus de tâche de rejeu orpheline à l'arrêt
+            if ctx.orchestrator is not None:
+                await ctx.orchestrator.close()  # les agents en cours finissent (5 s), les suspendus sont annulés
+            if ctx.safety is not None:
+                await ctx.safety.shutdown()
+            if gateway is not None:
+                await gateway.aclose()
+            if safety_agents is not None:
+                await _close_quietly(safety_agents.llm)
+            if store is not None:
+                store.flush()  # les dernières écritures partent avant l'arrêt
+                store.close()
 
     app = FastAPI(title="Rafik backend", lifespan=lifespan)
     app.state.rooms, app.state.bus, app.state.rides, app.state.demos = rooms, bus, rides, ctx.demos
-    app.state.safety = ctx.safety
+    app.state.safety, app.state.store = ctx.safety, store
+    app.state.orchestrator, app.state.orchestration = None, None  # posés au démarrage (lifespan), une fois le pipeline prêt
+    app.state.sharing, app.state.operator, app.state.platform = ctx.sharing, ctx.operator, ctx.platform
+    app.state.live_geo, app.state.settings = ctx.live_geo, settings
+
+    async def forward_voice(ride_id: str, role: str, message: UserRequest) -> None:
+        conn = Connection(ws=_NullSocket(), ride_id=ride_id, role=Role(role))
+        await handle_message(ctx, conn, message, relay=False)
+
+    app.include_router(voice_router(lambda: app.state.voice_engine, dispatch_voice or forward_voice))
 
     # CORS ouvert pour le hackathon. `*` interdit les credentials, donc allow_credentials reste False.
     # (CORS concerne le navigateur — aperçu web, upload de voix ; pas les WebSockets natives des téléphones.)
@@ -348,6 +607,27 @@ def create_app(
     async def ws_endpoint(ws: WebSocket) -> None:
         await serve_connection(ws, ctx)
 
+    def _check_operator(token: str | None) -> None:
+        """Jeton optionnel (RAFIK_OPERATOR_TOKEN) : sans lui, l'API opérateur est ouverte (hackathon uniquement)."""
+        expected = os.environ.get("RAFIK_OPERATOR_TOKEN")
+        if expected and token != expected:
+            raise HTTPException(status_code=401, detail="jeton opérateur invalide")
+
+    @app.get("/operator/incidents")
+    async def operator_incidents(open_only: bool = False, x_operator_token: str | None = Header(default=None)) -> list[dict]:
+        _check_operator(x_operator_token)
+        return [i.as_dict() for i in ctx.operator.incidents(open_only=open_only)]
+
+    @app.post("/operator/incidents/{ride_id}/close")
+    async def operator_close(ride_id: Ident, x_operator_token: str | None = Header(default=None)) -> dict:
+        """Seul l'opérateur humain clôt un incident : ni l'IA ni un retour à la normale ne le font."""
+        _check_operator(x_operator_token)
+        if ctx.safety is None:
+            raise HTTPException(status_code=409, detail="superviseur désactivé")
+        if not await ctx.safety.close_incident(ride_id, by="operator"):
+            raise HTTPException(status_code=404, detail="aucun incident ouvert pour cette course")
+        return {"ride_id": ride_id, "status": "closed"}
+
     if ctx.demos is not None:
         # Déclencheurs de démo. Pas d'authentification : hackathon uniquement (RAFIK_DEMO=0 les retire).
         @app.post("/demo/{ride_id}/{scenario}")
@@ -357,4 +637,32 @@ def create_app(
     return app
 
 
-app = create_app()
+async def _close_quietly(client: object) -> None:
+    """Ferme un client LLM s'il sait se fermer ; l'arrêt de l'application ne doit jamais échouer pour si peu."""
+    close = getattr(client, "aclose", None)
+    if close is None:
+        return
+    try:
+        await close()
+    except Exception:  # noqa: BLE001
+        logger.exception("fermeture du client LLM en échec")
+
+
+_app: FastAPI | None = None
+
+
+def __getattr__(name: str):
+    """`app` (pour `uvicorn app.main:app`) est construite à la PREMIÈRE lecture, pas à l'import du module.
+
+    Ainsi les tests qui importent `create_app` ne lisent jamais `.env` et ne se connectent jamais à la base. Ici on lit
+    `backend/.env` (sans écraser les variables déjà définies : `--env-file` ou le shell gagnent), puis on ouvre la base :
+    `RAFIK_DATABASE_URL` absent = aucune persistance, tout en mémoire."""
+    global _app
+    if name == "app":
+        if _app is None:
+            from .core.pg_store import open_store
+
+            load_env_file()
+            _app = create_app(store=open_store(), agents=os.environ.get("RAFIK_AGENTS", "1").strip() != "0")
+        return _app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -1,0 +1,22 @@
+[
+  {"id":"C01","texte":"نحب نمشي لكلينيك باستور","ecriture":"arabe","intention":"book_ride","place_id":"pasteur","heure":null,"negation":false,"ambigu":false,"split":"exemple"},
+  {"id":"C02","texte":"هزّني لكلينيك التوفيق","ecriture":"arabe","intention":"book_ride","place_id":"taoufik","heure":null,"negation":false,"ambigu":false,"split":"mesure"},
+  {"id":"C03","texte":"نحب نمشي للعيادة","ecriture":"arabe","intention":"book_ride","place_id":["pasteur","taoufik"],"heure":null,"negation":false,"ambigu":true,"split":"exemple"},
+  {"id":"C04","texte":"ما نحبّش نمشي للعيادة","ecriture":"arabe","intention":"other","place_id":null,"heure":null,"negation":true,"ambigu":false,"split":"mesure"},
+  {"id":"C05","texte":"نحب نمشي لمحطة تونس غدوة في الصباح","ecriture":"arabe","intention":"book_ride","place_id":"gare_tunis","heure":"tomorrow_morning","negation":false,"ambigu":false,"split":"exemple"},
+  {"id":"C06","texte":"وين محطة تونس؟","ecriture":"arabe","intention":"ask_info","place_id":"gare_tunis","heure":null,"negation":false,"ambigu":false,"split":"mesure"},
+  {"id":"C07","texte":"هزّني للسبيطار","ecriture":"arabe","intention":"book_ride","place_id":["charles_nicolle","rabta"],"heure":null,"negation":false,"ambigu":true,"split":"mesure"},
+  {"id":"C08","texte":"بطّل الكورسة","ecriture":"arabe","intention":"cancel","place_id":null,"heure":null,"negation":true,"ambigu":false,"split":"mesure"},
+  {"id":"C09","texte":"n7eb nemchi lel 3iyada","ecriture":"latine","intention":"book_ride","place_id":["pasteur","taoufik"],"heure":null,"negation":false,"ambigu":true,"split":"exemple"},
+  {"id":"C10","texte":"hazni lel klinik pastuer","ecriture":"latine","intention":"book_ride","place_id":"pasteur","heure":null,"negation":false,"ambigu":false,"split":"mesure"},
+  {"id":"C11","texte":"ma n7ebch nemchi lel bardo","ecriture":"latine","intention":"other","place_id":null,"heure":null,"negation":true,"ambigu":false,"split":"mesure"},
+  {"id":"C12","texte":"n7eb nemchi l marsa taw","ecriture":"latine","intention":"book_ride","place_id":"marsa","heure":"now","negation":false,"ambigu":false,"split":"mesure"},
+  {"id":"C13","texte":"ghodwa fel sbe7 hazni l rabtah","ecriture":"latine","intention":"book_ride","place_id":"rabta","heure":"tomorrow_morning","negation":false,"ambigu":false,"split":"mesure"},
+  {"id":"C14","texte":"kifech nemchi l ma7attet tounes?","ecriture":"latine","intention":"ask_info","place_id":"gare_tunis","heure":null,"negation":false,"ambigu":false,"split":"mesure"},
+  {"id":"C15","texte":"hazni lel sbitar el 3chiya","ecriture":"latine","intention":"book_ride","place_id":["charles_nicolle","rabta"],"heure":"evening","negation":false,"ambigu":true,"split":"mesure"},
+  {"id":"C16","texte":"3aychek","ecriture":"latine","intention":"other","place_id":null,"heure":null,"negation":false,"ambigu":false,"split":"mesure"},
+  {"id":"C17","texte":"n7eb aller à la Clinique Pasteur","ecriture":"mixte","intention":"book_ride","place_id":"pasteur","heure":null,"negation":false,"ambigu":false,"split":"exemple"},
+  {"id":"C18","texte":"هزّني à la gare de Tunis maintenant","ecriture":"mixte","intention":"book_ride","place_id":"gare_tunis","heure":"now","negation":false,"ambigu":false,"split":"mesure"},
+  {"id":"C19","texte":"mouch la clinique aujourd’hui","ecriture":"mixte","intention":"other","place_id":null,"heure":null,"negation":true,"ambigu":false,"split":"mesure"},
+  {"id":"C20","texte":"n7eb aller à l’hôpital Charles Nicolle","ecriture":"mixte","intention":"book_ride","place_id":"charles_nicolle","heure":null,"negation":false,"ambigu":false,"split":"mesure"}
+]

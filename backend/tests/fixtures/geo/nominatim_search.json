@@ -1,0 +1,50 @@
+[
+  {
+    "place_id": 100001,
+    "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+    "osm_type": "node",
+    "osm_id": 1000001,
+    "lat": "36.8070000",
+    "lon": "10.1820000",
+    "category": "amenity",
+    "type": "pharmacy",
+    "place_rank": 30,
+    "importance": 0.0001,
+    "addresstype": "amenity",
+    "name": "Pharmacie Exemple",
+    "display_name": "Pharmacie Exemple, Rue Fictive, Tunis, Gouvernorat de Tunis, Tunisie",
+    "boundingbox": ["36.8069000", "36.8071000", "10.1819000", "10.1821000"]
+  },
+  {
+    "place_id": 100002,
+    "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+    "osm_type": "way",
+    "osm_id": 2000002,
+    "lat": "36.8300000",
+    "lon": "10.2000000",
+    "category": "building",
+    "type": "yes",
+    "place_rank": 30,
+    "importance": 0.0001,
+    "addresstype": "building",
+    "name": "",
+    "display_name": "Immeuble Test, Avenue Imaginaire, La Marsa, Tunisie",
+    "boundingbox": ["36.8299000", "36.8301000", "10.1999000", "10.2001000"]
+  },
+  {
+    "place_id": 100003,
+    "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+    "osm_type": "node",
+    "osm_id": 3000003,
+    "lat": "36.8500000",
+    "lon": "10.2100000",
+    "category": "amenity",
+    "type": "cafe",
+    "place_rank": 30,
+    "importance": 0.0001,
+    "addresstype": "amenity",
+    "name": "Café Imaginaire",
+    "display_name": "Café Imaginaire, Boulevard Factice, Tunis, Tunisie",
+    "boundingbox": ["36.8499000", "36.8501000", "10.2099000", "10.2101000"]
+  }
+]

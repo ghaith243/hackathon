@@ -10,8 +10,13 @@ Tout est déterministe : aucun appel à un LLM, aucun réseau, aucun coût. Le r
 positions reçues et des seuils de `MonitorConfig`. C'est ce qui permet de garantir la sûreté même quand
 l'IA est indisponible : le gardien (LLM) reçoit des FAITS déjà calculés, il ne les calcule pas.
 
-Les coordonnées sont d'abord projetées en mètres (projection locale) : Shapely travaille en géométrie plane,
-il ne sait pas ce qu'est un degré de longitude.
+Les coordonnées sont d'abord projetées en mètres (UTM 32 N via pyproj, cf. projection.py) : Shapely travaille
+en géométrie plane, il ne sait pas ce qu'est un degré de longitude.
+
+Itinéraires alternatifs (A-12) : une position proche de l'une des alternatives calculées à la création de la course
+n'est PAS un écart (le chauffeur a pris une autre route raisonnable) ; seul l'écart au plus proche de tous les
+itinéraires compte. Confirmation : `deviation_confirm_positions` positions consécutives au-delà du seuil avant de
+publier (1 = comme avant).
 """
 
 from __future__ import annotations
@@ -30,7 +35,8 @@ from ..core.events import (
     ProlongedStopEvent,
     RouteDeviationEvent,
 )
-from .replay import EARTH_RADIUS_M, GpsSample
+from .projection import LocalProjection, make_projection  # noqa: F401 — LocalProjection reste importable d'ici
+from .replay import GpsSample
 
 if TYPE_CHECKING:
     from ..core.ride import Ride
@@ -46,30 +52,6 @@ class MonitorError(ValueError):
 
 
 # --------------------------------------------------------------------------- #
-# Projection locale (degrés -> mètres)
-# --------------------------------------------------------------------------- #
-
-
-class LocalProjection:
-    """Projection équirectangulaire centrée sur (lat0, lon0) : x vers l'est, y vers le nord, en mètres.
-
-    x = R · cos(lat0) · Δlon     y = R · Δlat
-
-    On corrige la convergence des méridiens avec cos(lat0) ; c'est suffisant à l'échelle d'une course en
-    ville (quelques dizaines de kilomètres autour du centre), sans la dépendance lourde d'une bibliothèque
-    de projections.
-    """
-
-    def __init__(self, lat0: float, lon0: float) -> None:
-        self.lat0, self.lon0 = lat0, lon0
-        self._m_per_deg_lat = math.radians(1) * EARTH_RADIUS_M
-        self._m_per_deg_lon = self._m_per_deg_lat * math.cos(math.radians(lat0))
-
-    def to_xy(self, lat: float, lon: float) -> tuple[float, float]:
-        return ((lon - self.lon0) * self._m_per_deg_lon, (lat - self.lat0) * self._m_per_deg_lat)
-
-
-# --------------------------------------------------------------------------- #
 # Seuils (tous des paramètres)
 # --------------------------------------------------------------------------- #
 
@@ -80,6 +62,9 @@ class MonitorConfig:
     # Anti-répétition : l'écart est « terminé » quand la voiture repasse sous seuil × ratio. Sans cette marge,
     # une voiture qui oscille autour du seuil republierait l'événement à chaque franchissement.
     deviation_clear_ratio: float = 0.8
+    # Nombre de positions consécutives au-delà du seuil avant de publier route_deviation. 1 = immédiat (rejeu de
+    # démo, propre) ; plus pour un vrai GPS, en complément du filtre `GpsFilter`.
+    deviation_confirm_positions: int = 1
     moving_away_streak: int = 5  # nombre de hausses consécutives de la distance à la destination
     # Hausse totale minimale sur la série : sans elle, le bruit GPS d'une voiture à l'arrêt ferait
     # régulièrement 5 hausses de suite par hasard.
@@ -92,6 +77,12 @@ class MonitorConfig:
             raise MonitorError("deviation_threshold_m doit être strictement positif")
         if not 0 < self.deviation_clear_ratio < 1:
             raise MonitorError("deviation_clear_ratio doit être strictement entre 0 et 1")
+        if (
+            isinstance(self.deviation_confirm_positions, bool)
+            or not isinstance(self.deviation_confirm_positions, int)
+            or self.deviation_confirm_positions < 1
+        ):
+            raise MonitorError("deviation_confirm_positions doit être un entier ≥ 1")
         if isinstance(self.moving_away_streak, bool) or not isinstance(self.moving_away_streak, int) or self.moving_away_streak < 1:
             raise MonitorError("moving_away_streak doit être un entier ≥ 1")
         if not self.moving_away_min_delta_m >= 0:
@@ -121,6 +112,7 @@ class RideMonitor:
         destination: LatLon,
         publish: Publisher,
         config: MonitorConfig | None = None,
+        alternatives: Sequence[Sequence[LatLon]] = (),
     ) -> None:
         if len(planned_route) < 2:
             # Une vérification de sûreté qui se désactiverait en silence serait pire qu'une erreur franche.
@@ -131,8 +123,12 @@ class RideMonitor:
 
         lat0 = sum(p[0] for p in planned_route) / len(planned_route)
         lon0 = sum(p[1] for p in planned_route) / len(planned_route)
-        self._proj = LocalProjection(lat0, lon0)
+        self._proj = make_projection(lat0, lon0)
         self._route = LineString([self._proj.to_xy(*p) for p in planned_route])
+        # Alternatives : une polyligne de moins de 2 points est ignorée (rien à mesurer), jamais une erreur.
+        self._alternatives = [
+            LineString([self._proj.to_xy(*p) for p in alt]) for alt in alternatives if len(alt) >= 2
+        ]
         self._dest = Point(self._proj.to_xy(*destination))
 
         # État entre deux positions
@@ -140,6 +136,7 @@ class RideMonitor:
         self._prev_ts = None
         self._prev_dest_distance: float | None = None
         self._deviation_active = False
+        self._deviation_streak = 0
         self._away_streak = 0
         self._away_start_distance = 0.0
         self._away_reported = False
@@ -154,6 +151,7 @@ class RideMonitor:
             (ride.destination.lat, ride.destination.lon),
             publish,
             config,
+            alternatives=ride.alternative_routes,
         )
 
     # ------------------------------------------------------------------ entrée
@@ -180,7 +178,8 @@ class RideMonitor:
 
         xy = self._proj.to_xy(s.lat, s.lon)
         point = Point(xy)
-        route_distance = self._route.distance(point)  # distance au tracé (segments), pas au sommet le plus proche
+        # Distance au tracé (segments, pas au sommet le plus proche), le plus proche de TOUS les itinéraires connus.
+        route_distance = min(line.distance(point) for line in (self._route, *self._alternatives))
         dest_distance = point.distance(self._dest)
 
         # Temps « véhicule » écoulé : l'écart entre les horodatages multiplié par le facteur de rejeu.
@@ -196,7 +195,12 @@ class RideMonitor:
         # --- écart à l'itinéraire -------------------------------------------------
         if not self._deviation_active:
             if route_distance > cfg.deviation_threshold_m:
+                self._deviation_streak += 1
+            else:
+                self._deviation_streak = 0
+            if self._deviation_streak >= cfg.deviation_confirm_positions:
                 self._deviation_active = True
+                self._deviation_streak = 0
                 events.append(
                     RouteDeviationEvent(
                         ride_id=self._ride_id,
@@ -209,6 +213,7 @@ class RideMonitor:
                 )
         elif route_distance <= cfg.deviation_threshold_m * cfg.deviation_clear_ratio:
             self._deviation_active = False
+            self._deviation_streak = 0
 
         # --- éloignement de la destination ---------------------------------------
         if self._prev_dest_distance is not None:

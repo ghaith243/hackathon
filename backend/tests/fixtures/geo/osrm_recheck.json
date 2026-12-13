@@ -1,0 +1,24 @@
+{
+  "code": "Ok",
+  "routes": [
+    {
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [10.1900, 36.8150],
+          [10.2050, 36.8200],
+          [10.2150, 36.8450]
+        ]
+      },
+      "legs": [{"steps": [], "summary": "", "weight": 400.0, "duration": 400.0, "distance": 3500.0}],
+      "weight_name": "routability",
+      "weight": 400.0,
+      "duration": 400.0,
+      "distance": 3500.0
+    }
+  ],
+  "waypoints": [
+    {"hint": "", "distance": 2.0, "name": "", "location": [10.1900, 36.8150]},
+    {"hint": "", "distance": 3.1, "name": "", "location": [10.2150, 36.8450]}
+  ]
+}

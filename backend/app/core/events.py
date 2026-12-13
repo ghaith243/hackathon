@@ -116,6 +116,8 @@ class DriverApproachingEvent(Event):
     lat: float
     lon: float
     distance_m: float  # distance restante jusqu'au point de prise en charge
+    # Seuil franchi (200 m « il approche », 50 m « il est là ») ; None si le seuil n'est pas précisé.
+    threshold_m: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

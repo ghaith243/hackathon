@@ -1,0 +1,6 @@
+{
+  "version": 0.6,
+  "generator": "Overpass API 0.7.62.1 (fixture)",
+  "elements": [],
+  "remark": "runtime error: Query timed out in \"query\" at line 1 after 6 seconds."
+}

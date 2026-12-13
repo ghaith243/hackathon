@@ -1,0 +1,51 @@
+{
+  "version": 0.6,
+  "generator": "Overpass API 0.7.62.1 (fixture)",
+  "osm3s": {
+    "timestamp_osm_base": "2025-01-01T00:00:00Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+    {
+      "type": "node",
+      "id": 4000001,
+      "lat": 36.80750,
+      "lon": 10.18150,
+      "tags": {"amenity": "bank", "name": "Banque Exemple"}
+    },
+    {
+      "type": "node",
+      "id": 4000002,
+      "lat": 36.80690,
+      "lon": 10.18150,
+      "tags": {"amenity": "pharmacy", "name": "Pharmacie Centrale"}
+    },
+    {
+      "type": "node",
+      "id": 4000003,
+      "lat": 36.80600,
+      "lon": 10.18100,
+      "tags": {"highway": "bus_stop", "public_transport": "platform", "bus": "yes"}
+    },
+    {
+      "type": "way",
+      "id": 4000004,
+      "center": {"lat": 36.80660, "lon": 10.18170},
+      "nodes": [1, 2, 3, 4, 1],
+      "tags": {"amenity": "cafe", "name": "Café du Coin"}
+    },
+    {
+      "type": "node",
+      "id": 4000005,
+      "lat": 36.80650,
+      "lon": 10.18150,
+      "tags": {"amenity": "bench"}
+    },
+    {
+      "type": "way",
+      "id": 4000006,
+      "nodes": [1, 2, 3],
+      "tags": {"amenity": "restaurant", "name": "Sans position"}
+    }
+  ]
+}

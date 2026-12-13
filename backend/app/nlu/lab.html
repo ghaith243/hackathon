@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rafik · Tests darija</title>
+  <style>
+    :root { color-scheme: light; font: 16px system-ui, sans-serif; color: #142c28; background: #f2f5ef; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: #153c34; color: #fff; padding: 2.5rem max(1.2rem, calc((100% - 1110px) / 2)); }
+    header span { color: #b4e3bd; font-weight: 700; }
+    h1 { margin: .3rem 0; font-size: clamp(2rem, 5vw, 3.4rem); letter-spacing: -.045em; }
+    main { max-width: 1150px; margin: 1.4rem auto; padding: 0 1.2rem; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    section { border: 1px solid #cbd9ce; background: #fff; padding: 1.25rem; border-radius: 16px; }
+    h2 { margin: 0 0 1rem; font-size: 1.35rem; }
+    label { display: block; font-weight: 600; margin: .8rem 0 .35rem; }
+    .row { display: flex; flex-wrap: wrap; gap: .65rem; align-items: center; margin-top: .85rem; }
+    button, select, input, textarea { font: inherit; }
+    button, select, textarea { border: 1px solid #829a8b; border-radius: 8px; padding: .55rem .75rem; }
+    button { cursor: pointer; background: #fff; color: #153c34; font-weight: 650; }
+    button.primary { background: #135844; border-color: #135844; color: #fff; }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 3px solid #246cb8; outline-offset: 3px; }
+    input[type=file], audio { max-width: 100%; }
+    textarea, audio { width: 100%; }
+    audio { margin-top: .85rem; }
+    textarea { resize: vertical; color: inherit; }
+    .muted, small { color: #4e6259; }
+    .result { margin-top: .8rem; padding: .75rem; border-radius: 8px; background: #eef6f0; }
+    .result p { white-space: pre-wrap; overflow-wrap: anywhere; margin: .55rem 0; }
+    #journal { margin-top: 1rem; background: #15312c; color: #fff; border-color: #15312c; }
+    #journal .row { justify-content: space-between; margin-top: 0; }
+    #journal h2 { margin: 0; }
+    #logs { padding: 0; list-style: none; max-height: 17rem; overflow: auto; }
+    #logs li { display: grid; grid-template-columns: auto auto 1fr; align-items: baseline; gap: .8rem; padding: .55rem 0; border-top: 1px solid #426057; overflow-wrap: anywhere; }
+    time { color: #c6dad3; font-variant-numeric: tabular-nums; }
+    .error { color: #ffc6ba; }
+    .warn { color: #ffe19e; }
+    .ok { color: #b2edc1; }
+    @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header><span>Rafik</span><h1>Tests darija</h1><p id="config" role="status">Connexion au serveur local…</p></header>
+  <main>
+    <div class="grid">
+      <section aria-labelledby="audio-title">
+        <h2 id="audio-title">Transcription audio</h2>
+        <form id="audio-form">
+          <label for="clip">Fichier audio</label>
+          <input type="file" id="clip" accept=".m4a,.mp3,.wav,.webm">
+          <small>30 secondes et 4 Mio maximum.</small>
+          <div class="row"><button id="mic" type="button">Enregistrer au micro</button><span id="clip-name" role="status"></span></div>
+          <audio id="preview" controls hidden></audio>
+          <label for="engine">Moteur de transcription</label>
+          <select id="engine"><option value="">Chargement…</option></select>
+          <div class="row"><button class="primary" id="send-audio" disabled>Transcrire</button></div>
+        </form>
+        <div id="transcripts" aria-live="polite"></div>
+      </section>
+      <section aria-labelledby="text-title">
+        <h2 id="text-title">Compréhension avec Gemini</h2>
+        <form id="text-form">
+          <label for="text">Phrase à tester</label>
+          <textarea id="text" dir="auto" rows="4" maxlength="500" required placeholder="Nheb nemchi lel clinique Taoufik"></textarea>
+          <div class="row"><button class="primary" id="send-text" disabled>Analyser la phrase</button></div>
+        </form>
+        <div id="analysis" aria-live="polite"></div>
+      </section>
+    </div>
+    <section id="speech-panel" aria-labelledby="speech-title" style="margin-top: 1rem" hidden>
+      <h2 id="speech-title">Lecture audio</h2>
+      <audio id="speech-player" controls></audio>
+      <button id="speech-stop" type="button" hidden>Arrêter la lecture</button>
+    </section>
+    <section id="journal" aria-labelledby="log-title">
+      <div class="row"><h2 id="log-title">Journal des essais et des erreurs</h2><button id="clear" type="button">Effacer le journal</button></div>
+      <ol id="logs" role="log" aria-live="polite" aria-relevant="additions"></ol>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let clip, previewUrl, recorder, recordingTimer;
+    let speechUrl, speechRequest;
+
+    function log(level, message) {
+      const row = document.createElement('li');
+      const time = document.createElement('time');
+      const label = document.createElement('strong');
+      const detail = document.createElement('span');
+      const now = new Date();
+      time.dateTime = now.toISOString();
+      time.textContent = now.toLocaleTimeString('fr-TN');
+      label.className = level;
+      label.textContent = { info: 'En cours', ok: 'Terminé', warn: 'Attention', error: 'Erreur' }[level];
+      detail.textContent = message;
+      row.append(time, label, detail);
+      $('logs').append(row);
+      $('logs').scrollTop = $('logs').scrollHeight;
+    }
+
+    async function request(url, options) {
+      const response = await fetch(url, options);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message = typeof payload?.detail === 'string' ? payload.detail : response.statusText;
+        throw new Error(`HTTP ${response.status}. ${message}`);
+      }
+      if (!payload) throw new Error('Réponse du serveur illisible.');
+      return payload;
+    }
+
+    function stopSpeech() {
+      speechRequest?.abort();
+      window.speechSynthesis?.cancel();
+      const player = $('speech-player');
+      player.pause();
+      player.removeAttribute('src');
+      if (speechUrl) URL.revokeObjectURL(speechUrl);
+      speechUrl = undefined;
+      $('speech-panel').hidden = true;
+    }
+
+    function speechButton(label, text, language) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.onclick = async () => {
+        stopSpeech();
+        const request = new AbortController();
+        speechRequest = request;
+        button.disabled = true;
+        $('speech-panel').hidden = false;
+        $('speech-player').hidden = true;
+        $('speech-stop').hidden = false;
+        log('info', 'Synthèse vocale avec Gemini TTS.');
+        try {
+          const response = await fetch('/api/speech', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text, language }), signal: request.signal
+          });
+          if (!response.ok) {
+            const body = await response.json().catch(() => null);
+            throw new Error(typeof body?.detail === 'string' ? body.detail : `HTTP ${response.status}`);
+          }
+          const audio = await response.blob();
+          if (request.signal.aborted) return;
+          const player = $('speech-player');
+          speechUrl = URL.createObjectURL(audio);
+          player.src = speechUrl;
+          player.hidden = false;
+          log('ok', 'Synthèse vocale prête.');
+          await player.play().catch(() => {
+            if (!request.signal.aborted) log('warn', 'Clique sur Lecture dans le lecteur audio.');
+          });
+        } catch (error) {
+          if (request.signal.aborted) return;
+          log('error', `Synthèse vocale. ${error.message}`);
+          const voices = window.speechSynthesis?.getVoices().filter(voice =>
+            voice.localService && voice.lang.toLowerCase().startsWith(language)) ?? [];
+          const voice = voices.find(item => item.lang.toLowerCase() === `${language}-${language === 'ar' ? 'tn' : 'fr'}`) ?? voices[0];
+          if (voice) {
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.voice = voice;
+            utterance.lang = voice.lang;
+            utterance.onend = () => { if (!request.signal.aborted) stopSpeech(); };
+            utterance.onerror = event => {
+              if (request.signal.aborted) return;
+              log('error', `Voix du navigateur. ${event.error}`);
+              stopSpeech();
+            };
+            window.speechSynthesis.speak(utterance);
+            log('info', `Lecture avec la voix locale ${voice.name}.`);
+          } else {
+            log('warn', 'Aucune voix locale disponible pour cette langue.');
+            stopSpeech();
+          }
+        } finally {
+          button.disabled = false;
+        }
+      };
+      return button;
+    }
+
+    $('speech-stop').onclick = stopSpeech;
+
+    function selectClip(file) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      clip = file;
+      $('preview').hidden = !file;
+      if (file) {
+        previewUrl = URL.createObjectURL(file);
+        $('preview').src = previewUrl;
+      } else {
+        $('preview').removeAttribute('src');
+        previewUrl = undefined;
+      }
+      $('clip-name').textContent = file?.name ?? '';
+    }
+
+    $('clip').addEventListener('change', () => selectClip($('clip').files[0]));
+    $('mic').addEventListener('click', async () => {
+      if (recorder?.state === 'recording') {
+        recorder.stop();
+        return;
+      }
+      let stream;
+      $('mic').disabled = true;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimeType = ['audio/webm;codecs=opus', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+        if (!mimeType) throw new Error('Ton navigateur ne peut pas enregistrer en WebM ou M4A.');
+        recorder = new MediaRecorder(stream, { mimeType });
+        const chunks = [];
+        recorder.ondataavailable = ({ data }) => chunks.push(data);
+        recorder.onstop = () => {
+          clearTimeout(recordingTimer);
+          stream.getTracks().forEach(track => track.stop());
+          $('mic').textContent = 'Enregistrer au micro';
+          $('clip').value = '';
+          const extension = mimeType.startsWith('audio/webm') ? 'webm' : 'm4a';
+          selectClip(new File(chunks, `micro.${extension}`, { type: mimeType }));
+          log('ok', 'Enregistrement prêt à transcrire.');
+        };
+        recorder.start();
+        recordingTimer = setTimeout(() => recorder.stop(), 28000);
+        $('mic').textContent = 'Arrêter le micro';
+        log('info', 'Enregistrement au micro.');
+      } catch (error) {
+        stream?.getTracks().forEach(track => track.stop());
+        log('error', `Micro. ${error.message}`);
+      } finally {
+        $('mic').disabled = false;
+      }
+    });
+
+    $('audio-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!clip || recorder?.state === 'recording') {
+        log('error', 'Choisis un fichier ou termine ton enregistrement.');
+        return;
+      }
+      const file = clip;
+      const engine = $('engine').value;
+      const engines = engine === 'both' ? ['gemini', 'groq'] : [engine];
+      $('send-audio').disabled = true;
+      $('transcripts').replaceChildren();
+      await Promise.all(engines.map(async name => {
+        const data = new FormData();
+        data.append('audio', file);
+        data.append('engine', name);
+        log('info', `Transcription avec ${name}.`);
+        try {
+          const result = await request('/api/transcribe', { method: 'POST', body: data });
+          const card = document.createElement('div');
+          card.className = 'result';
+          const title = document.createElement('strong');
+          title.textContent = `${name} · ${result.latency_ms} ms`;
+          const text = document.createElement('p');
+          text.dir = 'auto';
+          text.textContent = result.text;
+          const copy = document.createElement('button');
+          copy.textContent = 'Analyser cette transcription';
+          copy.onclick = () => {
+            $('text').value = result.text;
+            $('text').focus();
+            $('text-form').requestSubmit();
+          };
+          const actions = document.createElement('div');
+          actions.className = 'row';
+          actions.append(copy, speechButton('Écouter la transcription', result.text, 'ar'));
+          card.append(title, text, actions);
+          $('transcripts').append(card);
+          log('ok', `${name} a répondu en ${result.latency_ms} ms.`);
+        } catch (error) {
+          log('error', `${name}. ${error.message}`);
+        }
+      }));
+      $('send-audio').disabled = false;
+    });
+
+    $('text-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = $('send-text');
+      if (button.disabled) return;
+      const text = $('text').value.trim();
+      if (!text) { log('error', 'Écris une phrase à analyser.'); return; }
+      button.disabled = true;
+      $('analysis').replaceChildren();
+      log('info', 'Analyse avec Gemini.');
+      try {
+        const result = await request('/api/understand', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        });
+        const card = document.createElement('div');
+        card.className = 'result';
+        const title = document.createElement('strong');
+        title.textContent = result.intention;
+        const steps = document.createElement('ol');
+        for (const step of result.etapes) {
+          const item = document.createElement('li');
+          item.textContent = step;
+          steps.append(item);
+        }
+        const reply = document.createElement('p');
+        reply.dir = 'auto';
+        reply.textContent = result.reponse_ar;
+        const translation = document.createElement('p');
+        translation.textContent = result.reponse_fr;
+        const actions = document.createElement('div');
+        actions.className = 'row';
+        actions.append(speechButton('Écouter la réponse en darija', result.reponse_ar, 'ar'),
+          speechButton('Écouter en français', result.reponse_fr, 'fr'));
+        card.append(title, steps, reply, translation, actions);
+        $('analysis').append(card);
+        log('ok', `Analyse terminée en ${Math.round(result.latency_ms)} ms.`);
+      } catch (error) {
+        log('error', `Compréhension. ${error.message}`);
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    $('clear').addEventListener('click', () => $('logs').replaceChildren());
+    request('/api/settings').then(config => {
+      const entries = Object.entries(config.engines);
+      $('config').textContent = config.analysis_model ? `Gemini · ${config.analysis_model}` : 'Gemini non configuré';
+      const options = entries.map(([key]) => new Option(key === 'gemini' ? 'Gemini' : 'Groq Whisper', key));
+      if (entries.length === 2) options.push(new Option('Comparer Gemini et Groq', 'both'));
+      $('engine').replaceChildren(...(options.length ? options : [new Option('Aucun moteur', '')]));
+      $('send-audio').disabled = !options.length;
+      $('send-text').disabled = !config.analysis_model;
+      if (!options.length) log('warn', 'Configure Gemini ou Groq dans le fichier .env pour la transcription.');
+    }).catch(error => {
+      $('config').textContent = 'Configuration indisponible';
+      log('error', `Connexion au serveur. ${error.message}`);
+    });
+  </script>
+</body>
+</html>

@@ -15,9 +15,15 @@ Principes (CLAUDE.md) :
   seul. Une alerte silencieuse (détresse) ne dit rien au passager ni au chauffeur.
 - Textes en français, PROVISOIRES : F doit fournir les phrases préenregistrées en darija.
 
-Limites connues (le contrat v1 ne le permet pas) : aucun message pour prévenir le chauffeur ni l'opérateur, aucun
-accusé du proche ni du chauffeur, aucun message `distress` côté mobile. Ces maillons sont notés « non livrable »
-dans la trace, jamais « prévenus » à tort, et la chaîne passe aussitôt au suivant.
+Canaux (A-01b, A-13) :
+- chauffeur (N2) et proche (N3) : message `escalation_update` ; le proche reçoit aussi le `trusted_alert` avec la position ;
+- opérateur humain (N4) : file d'incidents `OperatorChannel` (API HTTP `/operator/…`), qui seule peut CLORE un incident ;
+- accusés : `acknowledge` (message `escalation_ack` du chauffeur ou du proche) ;
+- partage : le proche ne reçoit rien que le passager n'ait autorisé (`SharingPolicy`). Avec « jamais », le maillon proche
+  est « non livrable » et la chaîne passe du chauffeur (N2) à l'opérateur (N4) ;
+- mode « degraded » tant qu'aucun avis du gardien (LLM) n'est arrivé à temps : phrases préenregistrées et minuteries.
+Un maillon sans canal ou injoignable est noté « non livrable » dans la trace, jamais « prévenu » à tort, et la chaîne
+passe aussitôt au suivant.
 """
 
 from __future__ import annotations
@@ -53,8 +59,10 @@ from ..core.events import (
 )
 from ..core.ride import RideError, RideRegistry
 from ..core.rooms import RoomManager
+from ..core.sharing import SharingPolicy
 from ..geo.monitor import MonitorConfig
-from ..protocol import AgentTrace, Choice, GuardianQuestion, Place, RideState, Role, TrustedAlert
+from ..protocol import AgentTrace, Choice, EscalationUpdate, GuardianQuestion, Place, RideState, Role, TrustedAlert
+from .operator import OperatorChannel
 
 logger = logging.getLogger("rafik.safety")
 
@@ -85,6 +93,9 @@ _TRIGGER_OF_RULE = {
     "breakdown": "breakdown",
 }
 MAX_WORDING_CHARS = 300  # longueur maximale d'une reformulation du gardien acceptée
+# Maillon de la chaîne → niveau annoncé dans `escalation_update` (contrat : N1 passager … N4 opérateur).
+_LEVEL_OF_LINK = {Link.PASSENGER: "N1", Link.DRIVER: "N2", Link.TRUSTED_CONTACT: "N3", Link.OPERATOR: "N4"}
+_ROLE_OF_LINK = {Link.PASSENGER: Role.PASSENGER, Link.DRIVER: Role.DRIVER, Link.TRUSTED_CONTACT: Role.TRUSTED_CONTACT}
 
 
 class NotDeliverable(Exception):
@@ -142,6 +153,11 @@ class _RideSafety:
     runs: list[EscalationRun] = field(default_factory=list)
     notified: set[tuple[Link, Level]] = field(default_factory=set)
     replacement_requested: bool = False
+    advice_received: bool = False  # un avis du gardien est arrivé à temps : mode « normal » ; sinon « degraded »
+
+    @property
+    def mode(self) -> str:
+        return "normal" if self.advice_received else "degraded"
 
     def cancel_tasks(self) -> None:
         """Annule les minuteries du superviseur lui-même (jamais une escalade)."""
@@ -164,7 +180,11 @@ class SafetySupervisor:
         sleep: Sleep = asyncio.sleep,
         waiter: Waiter = wait_for_any,
         stop_speed_mps: float | None = None,
+        sharing: SharingPolicy | None = None,
+        operator: OperatorChannel | None = None,
     ) -> None:
+        self._sharing = sharing
+        self._operator = operator
         self._bus = bus
         self._rooms = rooms
         self._rides = rides
@@ -203,6 +223,15 @@ class SafetySupervisor:
         self._unsubscribe = []
         for state in self._states.values():
             state.cancel_tasks()
+
+    def set_advisor(self, advisor: GuardianAdvisor | None) -> None:
+        """Branche le gardien APRÈS la construction : il lit les faits du superviseur, qui doit donc exister d'abord."""
+        self._advisor = advisor
+
+    def mode(self, ride_id: str) -> str:
+        """« normal » si un avis du gardien est arrivé à temps pour cette course, sinon « degraded »."""
+        state = self._states.get(ride_id)
+        return "degraded" if state is None else state.mode
 
     def level(self, ride_id: str) -> Level:
         state = self._states.get(ride_id)
@@ -314,6 +343,10 @@ class SafetySupervisor:
             if state is not None:
                 state.cancel_tasks()
             self._generations[event.ride_id] = self._generations.get(event.ride_id, 0) + 1
+            if self._sharing is not None:
+                self._sharing.close_incident(event.ride_id)
+            if self._operator is not None:
+                self._operator.close(event.ride_id, by="reset")
 
     def _spawn(self, ride_id: str, coro: Awaitable[None]) -> None:
         state = self._state(ride_id)
@@ -369,6 +402,7 @@ class SafetySupervisor:
 
     async def _ask_after_advice(self, ride_id: str, generation: int, decision: Decision, facts: AlertFacts, trigger: str) -> None:
         advice = await self._get_advice(ride_id, decision, facts)
+        self._note_advice(ride_id, generation, advice)
         text = QUESTION_TEXT[trigger]
         if advice is not None and advice.wording and 0 < len(advice.wording) <= MAX_WORDING_CHARS:
             text = advice.wording
@@ -417,12 +451,23 @@ class SafetySupervisor:
         chain = EscalationChain(self._make_notifier(ride_id, state.generation), self.config.delays, waiter=self._waiter)
         run = chain.start(alert)
         state.runs.append(run)
+        if self._sharing is not None:
+            self._sharing.open_incident(ride_id)  # « seulement en cas d'alerte » : le proche peut maintenant tout recevoir
         if self._advisor is not None:
-            self._spawn(ride_id, self._advise_run(ride_id, run, decision, state.facts))
+            self._spawn(ride_id, self._advise_run(ride_id, state.generation, run, decision, state.facts))
 
-    async def _advise_run(self, ride_id: str, run: EscalationRun, decision: Decision, facts: AlertFacts) -> None:
+    def _note_advice(self, ride_id: str, generation: int, advice: Advice | None) -> None:
+        """Un avis reçu à temps fait passer la course en mode « normal » ; son absence laisse « degraded »."""
+        state = self._states.get(ride_id)
+        if advice is not None and state is not None and state.generation == generation:
+            state.advice_received = True
+
+    async def _advise_run(
+        self, ride_id: str, generation: int, run: EscalationRun, decision: Decision, facts: AlertFacts
+    ) -> None:
         """Le gardien peut seulement ACCÉLÉRER une escalade déjà lancée (sans l'attendre)."""
         advice = await self._get_advice(ride_id, decision, facts)
+        self._note_advice(ride_id, generation, advice)
         if advice is not None and advice.accelerate:
             run.accelerate()
             await self._trace(ride_id, "accelerate", result="demandé par le gardien")
@@ -447,17 +492,38 @@ class SafetySupervisor:
 
         return notify
 
+    def _position_of(self, ride_id: str, state: _RideSafety) -> Place | None:
+        if state.position is not None:
+            return state.position
+        last = self._rooms.last_position(ride_id)
+        return Place(lat=last.lat, lon=last.lon) if last is not None else None
+
+    async def _send_update(
+        self, ride_id: str, state: _RideSafety, link: Link, reason: str, *, status: str = "open"
+    ) -> int:
+        """`escalation_update` au rôle de ce maillon. Retourne le nombre de téléphones atteints."""
+        message = EscalationUpdate(
+            level=_LEVEL_OF_LINK[link],
+            status=status,
+            reason=reason[:300],
+            mode=state.mode,
+            ts=datetime.now(timezone.utc),
+        )
+        return await self._rooms.send_to_role(ride_id, _ROLE_OF_LINK[link], message)
+
     async def _deliver(self, ride_id: str, state: _RideSafety, link: Link, alert: Alert) -> None:
+        reason = alert.decision.reason
         if link is Link.PASSENGER:
             async with self._lock(ride_id):
                 if state.question_id is None and not alert.decision.silent:
                     trigger = self._trigger(alert.decision)
                     await self._send_question(ride_id, state, trigger, QUESTION_TEXT[trigger])
+            if not alert.decision.silent:
+                await self._send_update(ride_id, state, link, reason)
         elif link is Link.TRUSTED_CONTACT:
-            position = state.position
-            if position is None:
-                last = self._rooms.last_position(ride_id)
-                position = Place(lat=last.lat, lon=last.lon) if last is not None else None
+            if self._sharing is not None and not self._sharing.contact_can_receive_alerts(ride_id):
+                raise NotDeliverable("le passager a choisi de ne pas partager avec son proche")
+            position = self._position_of(ride_id, state)
             message = TrustedAlert(
                 level="critical" if alert.level >= Level.EMERGENCY else "warning",
                 text=alert.decision.reason + (" Dernière position connue ci-jointe." if position else ""),
@@ -465,10 +531,59 @@ class SafetySupervisor:
                 ts=alert.at,
             )
             await self._rooms.send_to_role(ride_id, Role.TRUSTED_CONTACT, message)
+            await self._send_update(ride_id, state, link, reason)
         elif link is Link.DRIVER:
-            raise NotDeliverable("aucun message du contrat v1 ne permet de prévenir le chauffeur")
+            if await self._send_update(ride_id, state, link, reason) == 0:
+                raise NotDeliverable("aucun téléphone de chauffeur n'est connecté")
         else:
-            raise NotDeliverable("aucun canal vers l'opérateur humain")
+            if self._operator is None:
+                raise NotDeliverable("aucun canal vers l'opérateur humain")
+            self._operator.notify(
+                ride_id,
+                level=alert.level.label,
+                reason=reason,
+                silent=alert.decision.silent,
+                mode=state.mode,
+                position=self._position_of(ride_id, state),
+                at=alert.at,
+            )
+
+    # ------------------------------------------------------------------ accusés et clôture
+
+    async def acknowledge(self, ride_id: str, link: Link, *, false_alarm: bool = False) -> bool:
+        """Accusé du chauffeur ou du proche (`escalation_ack`). Retourne True si l'escalade est close par cet accusé.
+
+        Toujours enregistré ; ne clôt que si le maillon en a le droit (cf. `Step.can_close`)."""
+        async with self._lock(ride_id):
+            state = self._states.get(ride_id)
+            if state is None or not state.runs:
+                return False  # rien à acquitter
+            closed = False
+            for run in state.runs:
+                closed = run.acknowledge(link) or closed
+            outcome = "fausse alerte signalée" if false_alarm else ("prise en charge" if closed else "enregistré, ne clôt rien")
+            await self._trace(ride_id, "acknowledge", tool=link.value, result=outcome)
+            return closed
+
+    async def close_incident(self, ride_id: str, *, by: str = "operator", note: str | None = None) -> bool:
+        """Clôture par l'OPÉRATEUR (seule clôture permise avec le retour à la normale de la démo). Retourne False
+        s'il n'y avait rien à clore. Les maillons déjà prévenus reçoivent `escalation_update` `closed`."""
+        async with self._lock(ride_id):
+            state = self._states.pop(ride_id, None)
+            incident = self._operator.close(ride_id, by=by, note=note) if self._operator is not None else None
+            if state is None and incident is None:
+                return False
+            self._generations[ride_id] = self._generations.get(ride_id, 0) + 1
+            if self._sharing is not None:
+                self._sharing.close_incident(ride_id)
+            self._rooms.close_alerts(ride_id)
+            if state is not None:
+                state.cancel_tasks()
+                links = {link for (link, _level) in state.notified if link in _ROLE_OF_LINK}
+                for link in (Link.PASSENGER, Link.DRIVER, Link.TRUSTED_CONTACT):
+                    if link in links:
+                        await self._send_update(ride_id, state, link, "Incident clos par l'opérateur.", status="closed")
+            return True
 
     async def _trace(
         self,

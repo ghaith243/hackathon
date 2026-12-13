@@ -34,6 +34,9 @@ class Sender(Protocol):
     async def send_text(self, data: str) -> None: ...
 
 
+OutboundFilter = Callable[[str, Role, BaseModel], bool]  # (ride_id, rôle destinataire, message) -> livrer ?
+
+
 @dataclass(eq=False)  # eq=False : comparaison par identité, nécessaire pour vivre dans un set
 class Connection:
     ws: Sender
@@ -80,6 +83,23 @@ class RoomManager:
         self._memory: dict[str, _RideMemory] = {}
         self._max_open_alerts = max_open_alerts
         self._clock = clock
+        self._outbound_filter: OutboundFilter | None = None
+
+    def set_outbound_filter(self, outbound_filter: OutboundFilter | None) -> None:
+        """Filtre appliqué à CHAQUE livraison (direct et reprise) : sert au contrôle du partage (A-13).
+        Un filtre qui plante ne coupe jamais la livraison aux autres rôles : voir `_permitted`."""
+        self._outbound_filter = outbound_filter
+
+    def _permitted(self, ride_id: str, role: Role, message: BaseModel) -> bool:
+        if self._outbound_filter is None:
+            return True
+        try:
+            return bool(self._outbound_filter(ride_id, role, message))
+        except Exception:  # noqa: BLE001
+            # Vie privée d'abord : un filtre défaillant ne laisse passer ni vers le proche, ni (par prudence) ailleurs
+            # que vers le passager et le chauffeur, qui ne sont jamais concernés par le partage.
+            logger.exception("filtre de partage en échec : message retenu pour %s", role.value)
+            return role is not Role.TRUSTED_CONTACT
 
     # ------------------------------------------------------------------ présence
 
@@ -161,10 +181,10 @@ class RoomManager:
         if memory is None:
             return []
         out: list[BaseModel] = []
-        if memory.position is not None:
+        if memory.position is not None and self._permitted(ride_id, role, memory.position):
             out.append(memory.position.model_copy(deep=True))
         if role == Role.TRUSTED_CONTACT:
-            out.extend(alert.model_copy(deep=True) for alert in memory.alerts)
+            out.extend(alert.model_copy(deep=True) for alert in memory.alerts if self._permitted(ride_id, role, alert))
         if role == Role.PASSENGER and memory.question is not None:
             question = memory.question
             # Le décompte du téléphone repart de zéro : on lui donne le temps RESTANT. Délai écoulé : 1 s
@@ -198,6 +218,8 @@ class RoomManager:
     async def send_to(self, conn: Connection, message: BaseModel) -> bool:
         """Envoie à une seule connexion. Retourne False (et la retire) si l'envoi échoue."""
         self._remember(conn.ride_id, message)
+        if not self._permitted(conn.ride_id, conn.role, message):
+            return False
         return await self._deliver([conn], dump(message)) == 1
 
     async def broadcast(
@@ -205,15 +227,18 @@ class RoomManager:
     ) -> int:
         """Envoie à toute la salle (sauf `exclude`, typiquement l'expéditeur). Retourne le nombre de livraisons."""
         self._remember(ride_id, message)
-        targets = [c for c in self.connections(ride_id) if c is not exclude]
+        targets = [
+            c for c in self.connections(ride_id) if c is not exclude and self._permitted(ride_id, c.role, message)
+        ]
         return await self._deliver(targets, dump(message))
 
     async def send_to_role(
-        self, ride_id: str, role: Role, message: BaseModel, *, exclude: Connection | None = None
+        self, ride_id: str, role: Role, message: BaseModel, *, exclude: Connection | None = None, remember: bool = True
     ) -> int:
         """Envoie seulement aux connexions de ce rôle (ex. le proche seul)."""
-        self._remember(ride_id, message)
-        targets = [c for c in self.connections(ride_id, role) if c is not exclude]
+        if remember:
+            self._remember(ride_id, message)
+        targets = [c for c in self.connections(ride_id, role) if c is not exclude and self._permitted(ride_id, role, message)]
         return await self._deliver(targets, dump(message))
 
     async def send_to_passenger(self, ride_id: str, message: BaseModel) -> int:

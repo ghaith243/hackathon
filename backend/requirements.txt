@@ -19,13 +19,20 @@ typing_extensions==4.16.0
 uvicorn==0.56.0
 watchfiles==1.3.0
 websockets==17.4
-# Tests (A-02)
+# Géo (A-12) : fournisseurs OSM (httpx) et projection UTM (pyproj ; repli équirectangulaire s'il manque)
 certifi==2026.11.20
-colorama==0.4.6
 httpcore==1.0.9
 httpx==0.29.0
+pyproj==3.8.0
+# Persistance (A) : PostgreSQL
+psycopg==3.3.10
+psycopg-binary==3.3.10
+# Tests (A-02)
+colorama==0.4.6
 iniconfig==2.3.1
 packaging==26.4
 pluggy==1.7.0
 Pygments==2.21.0
 pytest==9.2.0
+python-multipart>=0.0.22,<1
+tzdata; sys_platform == "win32"

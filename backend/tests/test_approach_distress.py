@@ -9,9 +9,11 @@ Lancer depuis backend/ :  python -m pytest tests/test_approach_distress.py
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
+import itertools
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,6 +33,10 @@ from app.geo.approach import APPROACH_STATES, ApproachConfig, ApproachError, App
 from app.geo.demo import APPROACH_ROUTE_FILE, DemoOptions, NORMAL_ROUTE_FILE
 from app.geo.replay import DATA_DIR, GpsSample, haversine_m, load_route
 from app.main import create_app
+from app.safety.config import load_settings
+
+# Ces tests couvrent le relais et la reprise, pas le contrôle du partage (test_sharing.py) : le proche voit la course.
+SHARE_ALL = dataclasses.replace(load_settings(), default_share_mode="always")
 from app.protocol import (
     ROLE_PERMISSIONS,
     DemoTrigger,
@@ -388,8 +394,13 @@ def join_msg(ride_id: str, role: str) -> dict:
     return {"type": "join", "protocol_version": 1, "course_id": ride_id, "role": role, "user_id": f"u-{role}"}
 
 
+_TS = itertools.count()
+
+
 def position_msg(lat: float, lon: float) -> dict:
-    return {"type": "position", "lat": lat, "lon": lon, "ts": "2026-12-13T09:41:07Z"}
+    # Horodatage croissant (20 s entre deux messages) : le filtre GPS (A-12) écarte un point daté dans le passé.
+    ts = datetime(2026, 12, 13, 9, 41, 7, tzinfo=timezone.utc) + timedelta(seconds=20 * next(_TS))
+    return {"type": "position", "lat": lat, "lon": lon, "ts": ts.isoformat().replace("+00:00", "Z")}
 
 
 def poll(client: TestClient, predicate, seconds: float = 6.0) -> bool:
@@ -426,7 +437,7 @@ def connect(client: TestClient, ride_id: str, role: str):
 @pytest.fixture
 def client():
     bus = EventBus()
-    with TestClient(create_app(bus=bus, demo=DemoOptions(interval_s=0.01), safety=False)) as c:
+    with TestClient(create_app(bus=bus, demo=DemoOptions(interval_s=0.01), safety=False, settings=SHARE_ALL)) as c:
         c.sessions = []
         c.cap = Capture(bus)
         yield c
@@ -503,7 +514,10 @@ def test_demo_approach_publishes_driver_approaching_once_and_leaves_the_ride_en_
     assert client.app.state.demos.replayer(RIDE) is not None
     client.portal.call(lambda: client.app.state.demos.replayer(RIDE).wait())  # le trajet va au bout
     client.portal.call(client.app.state.bus.drain)
-    (event,) = client.cap.of(DriverApproachingEvent)
+    # Un événement par seuil (safety.json : 200 m « il approche », puis 50 m « il est là »), jamais de doublon.
+    early, event = client.cap.of(DriverApproachingEvent)
+    assert (early.threshold_m, event.threshold_m) == (200.0, 50.0)
+    assert early.distance_m <= 200.0
     assert event.distance_m <= 50.0
     assert event.ride_id == RIDE
     assert rides.get(RIDE).state is RideState.DRIVER_EN_ROUTE  # la suite appartient à l'orchestrateur
@@ -655,7 +669,7 @@ def test_a_failing_bus_does_not_cut_the_connection():
 
     original = bus.publish
     bus.publish = boom  # type: ignore[method-assign]
-    with TestClient(create_app(bus=bus, safety=False)) as client:
+    with TestClient(create_app(bus=bus, safety=False, settings=SHARE_ALL)) as client:
         client.sessions = []
         passenger = connect(client, RIDE, "passenger")
         passenger.send_json({"type": "distress"})
@@ -666,7 +680,7 @@ def test_a_failing_bus_does_not_cut_the_connection():
 
 
 def test_with_the_supervisor_distress_alerts_only_the_trusted_contact_in_silence():
-    with TestClient(create_app(demo=DemoOptions(interval_s=0.01))) as client:
+    with TestClient(create_app(demo=DemoOptions(interval_s=0.01), settings=SHARE_ALL)) as client:
         client.sessions = []
         passenger = connect(client, RIDE, "passenger")
         driver = connect(client, RIDE, "driver")

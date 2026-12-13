@@ -34,6 +34,7 @@ from app.geo.demo import (
     DemoOptions,
     DemoScenario,
 )
+from app.safety.config import load_settings
 from app.geo.replay import DATA_DIR, ReplayState, RouteError, load_route
 from app.main import DEFAULT_SHOCK_THRESHOLD_G, AppContext, _make_injector, create_app, events_for_message
 from app.protocol import (
@@ -122,6 +123,9 @@ class World:
         self.bus = EventBus()
         self._events: list[Event] = []
         self.bus.subscribe(Event, self._collect)
+        # Ces tests couvrent la MÉCANIQUE de la démo, pas le contrôle du partage (cf. test_sharing.py) :
+        # le proche voit donc la course (mode « always »), comme dans la démo filmée.
+        app_kwargs.setdefault("settings", dataclasses.replace(load_settings(), default_share_mode="always"))
         self.app = create_app(
             bus=self.bus,
             demo=DemoOptions(sleep=self.time.sleep, clock=self.time.now, speed_factor=speed_factor),

@@ -1,0 +1,9 @@
+[
+  {"place_id":"pasteur","label":"Clinique Pasteur","variants":["Pasteur","كلينيك باستور","مصحة باستور","klinik pasteur","bastour"],"category":"clinique","lat":36.84929,"lon":10.19855},
+  {"place_id":"taoufik","label":"Clinique Taoufik","variants":["Taoufik","كلينيك التوفيق","مصحة التوفيق","taoufi9","tawfik"],"category":"clinique","lat":36.83168,"lon":10.15577},
+  {"place_id":"charles_nicolle","label":"Hôpital Charles Nicolle","variants":["Charles Nicolle","شارل نيكول","مستشفى شارل نيكول","charl nikol"],"category":"hôpital","lat":36.80272,"lon":10.16074},
+  {"place_id":"rabta","label":"Hôpital La Rabta","variants":["La Rabta","Rabta","مستشفى الرابطة","الرابطة","rabta"],"category":"hôpital","lat":36.80228,"lon":10.15505},
+  {"place_id":"bardo","label":"Le Bardo","variants":["Bardo","الباردو","باردو","el bardo"],"category":"quartier","lat":36.814,"lon":10.1363},
+  {"place_id":"marsa","label":"La Marsa","variants":["Marsa","المرسى","مرسى","el marsa"],"category":"quartier","lat":36.8791,"lon":10.3277},
+  {"place_id":"gare_tunis","label":"Gare de Tunis","variants":["Gare centrale de Tunis","محطة تونس","Place de Barcelone","ma7attet tounes"],"category":"gare de Tunis","lat":36.795128,"lon":10.180656}
+]

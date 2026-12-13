@@ -28,7 +28,7 @@ from ..core.ride import RideRegistry
 from ..core.rooms import RoomManager
 from ..protocol import AnyClientMessage, DriverDeclaration, ImpactHint, Place, Role, RideState
 from .approach import ApproachTracker
-from .monitor import Publisher, RideMonitor
+from .monitor import MonitorConfig, Publisher, RideMonitor
 from .replay import ALLOWED_FACTORS, DATA_DIR, DEFAULT_INTERVAL_S, GpsReplayer, Route, load_route
 
 logger = logging.getLogger("rafik.demo")
@@ -130,7 +130,9 @@ class DemoController:
         inject: Inject,
         options: DemoOptions | None = None,
         approach: ApproachTracker | None = None,
+        monitor_config: MonitorConfig | None = None,
     ) -> None:
+        self._monitor_config = monitor_config
         self._rooms = rooms
         self._rides = rides
         self._publish = publish
@@ -226,7 +228,7 @@ class DemoController:
                 ride_id, target, driver_id=DEMO_DRIVER_ID if target is RideState.DRIVER_ASSIGNED else None
             )
 
-        monitor = None if approach else RideMonitor(ride_id, self._normal.points, self._normal.points[-1], self._publish)
+        monitor = None if approach else RideMonitor(ride_id, self._normal.points, self._normal.points[-1], self._publish, self._monitor_config)
         replayer = GpsReplayer(
             ride_id,
             self._approach_route if approach else self._normal,
