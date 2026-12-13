@@ -1,31 +1,33 @@
 /**
- * Thème de l'espace chauffeur (E) : fond sombre presque noir et accent turquoise #5EEAD4, distinct du bleu océan
- * du passager. Le chauffeur conduit : on mise sur le contraste et la taille, pas sur le détail.
+ * Thème de l'espace chauffeur (E) : la palette « océan » du passager (src/theme.ts), pour une seule identité Rafik.
+ * Ce qui distingue le chauffeur n'est plus la couleur mais la mise en page : chiffres géants, deux gros boutons,
+ * consignes lues à voix haute. Il conduit : contraste et taille avant le détail.
  *
- * Contrastes (formule WCAG 2, calculés) : blanc sur fond 18,7:1 ; turquoise sur fond 12,6:1 ;
- * gris clair #A7C4C8 sur fond 10,1:1 ; texte foncé #04201C sur turquoise 11,6:1 ;
- * corail sur fond 7,3:1 ; blanc sur surface relevée 13,7:1.
- * Le gris #5B6E73 n'atteint que 3,5:1 : réservé aux bordures et aux états désactivés, jamais au texte utile.
- *
- * Polices et mouvement : ceux de l'app (src/theme.ts), pour une seule identité typographique.
+ * Contrastes (formule WCAG 2, calculés) : blanc sur fond 17,8:1 ; bleu ciel #90E0EF sur fond 11,9:1 et sur surface
+ * relevée 8,3:1 ; cyan #00B4D8 sur fond 7,2:1 et sur surface relevée 5,0:1 ; marine sur cyan 7,2:1 ;
+ * glace #CAF0F8 sur fond 14,7:1. Le bleu #0077B6 (muted) n'atteint que 3,6:1 : bordures et décor, jamais de texte.
  */
+
+import { colors } from '@/theme';
 
 export { fonts, motion, radius, spacing } from '@/theme';
 
 export const driverColors = {
-  background: '#0B1416',
-  surface: '#14232A',
-  surfaceRaised: '#1C3038',
-  accent: '#5EEAD4',
-  /** Texte posé sur le turquoise. */
-  onAccent: '#04201C',
-  text: '#FFFFFF',
-  textSecondary: '#A7C4C8',
-  /** Bordures, pointillés, boutons désactivés (jamais du texte). */
-  muted: '#5B6E73',
-  success: '#5FD17A',
-  warning: '#FFB020',
-  danger: '#FF7A6B',
+  background: colors.background,
+  surface: colors.surface,
+  surfaceRaised: colors.surfacePressed,
+  accent: colors.accent,
+  /** Texte posé sur le cyan. */
+  onAccent: colors.onAccent,
+  text: colors.text,
+  textSecondary: colors.textSecondary,
+  /** Bordures, pointillés, état désactivé (jamais du texte). */
+  muted: colors.ocean,
+  /** Grandes cartes claires : le code sonore. */
+  ice: colors.ice,
+  success: colors.success,
+  warning: colors.warning,
+  danger: colors.danger,
 } as const;
 
 /** Tailles de texte : plus grandes que chez le passager, lisibles d'un coup d'œil sur un support de téléphone. */
@@ -37,5 +39,5 @@ export const driverFont = {
   hero: 56,
 } as const;
 
-/** Les deux gros boutons de décision (au-delà des 64 px minimum, attrapables sans viser). */
+/** Les gros boutons de décision (au-delà des 64 px minimum, attrapables sans viser). */
 export const DRIVER_BUTTON_HEIGHT = 88;
